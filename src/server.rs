@@ -1,0 +1,762 @@
+//! The daemon: tick loop + brain dispatch + HTTP control API (127.0.0.1 only).
+
+use crate::brain::{Brain, BrainRequest};
+use crate::db::{self, DbMsg, Writer};
+use crate::model::*;
+use crate::world::*;
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
+
+pub struct ServeOpts {
+    pub db_path: PathBuf,
+    pub port: u16,
+    pub cfg: Config,
+    pub mock: bool,
+    pub start_paused: bool,
+}
+
+#[derive(Clone)]
+struct App {
+    world: Arc<Mutex<World>>,
+    brain: Brain,
+    db_tx: std::sync::mpsc::Sender<DbMsg>,
+    results: mpsc::UnboundedSender<JobResult>,
+    inflight: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    db_path: PathBuf,
+    shutdown: Arc<Notify>,
+    mock: bool,
+}
+
+pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
+    let writer = Writer::start(opts.db_path.clone())?;
+    let snap = db::load(&db::open(&opts.db_path)?)?;
+    let mut world = World::new(opts.cfg.clone(), writer.tx.clone());
+    world.restore(snap);
+    if world.is_new() {
+        world.genesis();
+    } else {
+        world.wake_all();
+    }
+    world.persist_all();
+    if opts.start_paused {
+        world.sleep_all();
+    }
+
+    let brain_dir = opts.db_path.parent().map(|p| p.to_path_buf()).unwrap_or_default().join(".brain-cwd");
+    std::fs::create_dir_all(&brain_dir)?;
+    let brain = if opts.mock {
+        Brain::Mock
+    } else {
+        Brain::Claude { cwd: brain_dir, timeout: Duration::from_secs(120), max_usd_per_call: 0.25 }
+    };
+
+    let (rtx, mut rrx) = mpsc::unbounded_channel::<JobResult>();
+    let app = App {
+        world: Arc::new(Mutex::new(world)),
+        brain,
+        db_tx: writer.tx.clone(),
+        results: rtx,
+        inflight: Arc::new(Mutex::new(Vec::new())),
+        db_path: opts.db_path.clone(),
+        shutdown: Arc::new(Notify::new()),
+        mock: opts.mock,
+    };
+
+    // ---- tick loop ----
+    let tick_app = app.clone();
+    let tick_secs = opts.cfg.tick_secs;
+    let ticker = tokio::spawn(async move {
+        let mut iv = tokio::time::interval(Duration::from_secs_f64(tick_secs));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            iv.tick().await;
+            let jobs = {
+                let mut w = tick_app.world.lock().unwrap();
+                while let Ok(r) = rrx.try_recv() {
+                    w.apply(r);
+                }
+                w.tick(tick_secs)
+            };
+            for j in jobs {
+                tick_app.dispatch(j);
+            }
+        }
+    });
+
+    // ---- http ----
+    let router = Router::new()
+        .route("/status", get(status))
+        .route("/agents", get(agents))
+        .route("/agents/{id}", get(agent_detail))
+        .route("/events", get(events))
+        .route("/conversations", get(conversations))
+        .route("/places", get(places))
+        .route("/businesses", get(businesses))
+        .route("/research", get(research))
+        .route("/shops", get(shops))
+        .route("/products", get(products))
+        .route("/spawn", post(spawn))
+        .route("/pause", post(pause))
+        .route("/resume", post(resume))
+        .route("/stop", post(stop))
+        .route("/smite/{id}", post(smite))
+        .route("/bless/{id}", post(bless))
+        .route("/whisper", post(whisper))
+        .route("/civic", get(civic))
+        .route("/sell/{place}", post(sell))
+        .route("/family/{id}", get(family))
+        .route("/families", get(families))
+        .route("/bank", get(bank))
+        .route("/court", get(court))
+        .route("/police", get(police))
+        .route("/growth", get(growth))
+        .route("/market", get(market))
+        .route("/gdp", get(gdp))
+        .route("/transit", get(transit))
+        .route("/mill", get(mill))
+        .route("/rehab", get(rehab))
+        .route("/education", get(education))
+        .route("/politics", get(politics))
+        .route("/budget", get(budget))
+        .with_state(app.clone());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await?;
+    println!(
+        "Eden is alive on http://127.0.0.1:{}  (db: {}, brain: {}, time-scale: {}x)",
+        opts.port,
+        opts.db_path.display(),
+        if opts.mock { "mock" } else { "claude CLI" },
+        opts.cfg.time_scale
+    );
+    println!("Ctrl-C or `playground stop` puts everyone to sleep and saves the world.");
+
+    let sd = app.shutdown.clone();
+    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = sd.notified() => {},
+        }
+    });
+    server.await?;
+
+    // ---- graceful sleep ----
+    ticker.abort();
+    app.abort_inflight();
+    {
+        let mut w = app.world.lock().unwrap();
+        w.sleep_all();
+    }
+    writer.shutdown();
+    println!("Eden sleeps. Everything is saved.");
+    Ok(())
+}
+
+impl App {
+    fn dispatch(&self, job: Job) {
+        let brain = self.brain.clone();
+        let db_tx = self.db_tx.clone();
+        let results = self.results.clone();
+        let h = tokio::spawn(async move {
+            match job {
+                Job::Convo(job) => {
+                    let oa = brain
+                        .think(BrainRequest {
+                            agent_id: job.a,
+                            tier: job.tier_a,
+                            capability: job.cap_a,
+                            purpose: "talk_open".into(),
+                            system: job.system_a.clone(),
+                            prompt: job.prompt_a.clone(),
+                        })
+                        .await;
+                    let mut tokens = oa.record.input_tokens + oa.record.output_tokens;
+                    let _ = db_tx.send(DbMsg::Llm(Box::new(oa.record)));
+                    let mut rb = None;
+                    if let Some(ra) = &oa.reply {
+                        let prompt = job
+                            .prompt_b_template
+                            .replace("{A_SAID}", &ra.say)
+                            .replace("{A_INTENT}", World::intent_hint(&ra.intent));
+                        let ob = brain
+                            .think(BrainRequest {
+                                agent_id: job.b,
+                                tier: job.tier_b,
+                                capability: job.cap_b,
+                                purpose: format!("talk_reply:{}", ra.intent),
+                                system: job.system_b.clone(),
+                                prompt,
+                            })
+                            .await;
+                        tokens += ob.record.input_tokens + ob.record.output_tokens;
+                        let _ = db_tx.send(DbMsg::Llm(Box::new(ob.record)));
+                        rb = ob.reply;
+                    }
+                    let _ = results.send(JobResult::Convo { job, a: oa.reply, b: rb, tokens });
+                }
+                Job::Research(job) => {
+                    let purpose = match job.stage {
+                        Stage::Choose => "research_choose".to_string(),
+                        Stage::Note(n) => format!("research_note:{n}"),
+                        Stage::Result(ok) => format!("research_result:{}", if ok { "success" } else { "failure" }),
+                    };
+                    let o = brain
+                        .think(BrainRequest {
+                            agent_id: job.agent,
+                            tier: job.tier,
+                            capability: job.cap,
+                            purpose,
+                            system: job.system.clone(),
+                            prompt: job.prompt.clone(),
+                        })
+                        .await;
+                    let tokens = o.record.input_tokens + o.record.output_tokens;
+                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+                    let _ = results.send(JobResult::Research { job, reply: o.reply, tokens });
+                }
+                Job::Whisper(job) => {
+                    let o = brain
+                        .think(BrainRequest {
+                            agent_id: job.agent,
+                            tier: job.tier,
+                            capability: job.cap,
+                            purpose: "god_whisper".into(),
+                            system: job.system.clone(),
+                            prompt: job.prompt.clone(),
+                        })
+                        .await;
+                    let tokens = o.record.input_tokens + o.record.output_tokens;
+                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+                    let _ = results.send(JobResult::Whisper { job, reply: o.reply, tokens });
+                }
+            }
+        });
+        let mut v = self.inflight.lock().unwrap();
+        v.retain(|h| !h.is_finished());
+        v.push(h);
+    }
+
+    /// Kill every running `claude` subprocess (kill_on_drop) — sleeping minds use no tokens.
+    fn abort_inflight(&self) {
+        let mut v = self.inflight.lock().unwrap();
+        for h in v.drain(..) {
+            h.abort();
+        }
+    }
+}
+
+type R = Json<Value>;
+
+fn err(msg: impl ToString) -> R {
+    Json(json!({"ok": false, "error": msg.to_string()}))
+}
+
+async fn status(State(app): State<App>) -> R {
+    let (base, ) = {
+        let w = app.world.lock().unwrap();
+        let alive = w.agents.values().filter(|a| a.status == Status::Alive).count();
+        let asleep = w.agents.values().filter(|a| a.status == Status::Asleep).count();
+        let dead = w.agents.values().filter(|a| a.status == Status::Dead).count();
+        let count_tier = |t: Tier| w.agents.values().filter(|a| a.alive() && a.tier == t).count();
+        let married = w.rels.values().filter(|r| r.bond == Bond::Married).count();
+        let dating = w.rels.values().filter(|r| r.bond == Bond::Dating || r.bond == Bond::Engaged).count();
+        (json!({
+            "ok": true,
+            "year": w.year,
+            "paused": w.paused,
+            "brain": if app.mock { "mock" } else { "claude" },
+            "time_scale": w.cfg.time_scale,
+            "population": {"alive": alive, "asleep": asleep, "dead": dead, "max": w.cfg.max_population},
+            "tiers": {"haiku": count_tier(Tier::Haiku), "sonnet": count_tier(Tier::Sonnet), "opus": count_tier(Tier::Opus)},
+            "couples": {"married": married, "dating_or_engaged": dating},
+            "businesses_open": w.businesses.values().filter(|b| !b.closed).count(),
+            "research": {"active": w.projects.values().filter(|p| p.status == ProjectStatus::Active).count(),
+                         "discoveries": w.projects.values().filter(|p| p.status == ProjectStatus::Succeeded).count(),
+                         "failed": w.projects.values().filter(|p| p.status == ProjectStatus::Failed).count()},
+            "events": w.next_event - 1,
+            "weekday": WEEKDAYS[w.weekday()], "weekend": w.is_weekend(),
+            "mayor": w.civic.mayor.map(|m| w.agents.get(&m).map(|a| a.name.clone()).unwrap_or_default()),
+            "treasury": w.civic.treasury,
+            "next_festival": w.upcoming_festivals().first().map(|(n, y)| json!({"name": n, "year": y})),
+            "pregnant": w.agents.values().filter(|a| a.alive() && a.pregnancy_known).count(),
+            "restaurants": w.restaurants().len(),
+            "bank": {"deposits": w.bank.total_deposits(), "lent": w.bank.total_lent(), "reserves": w.bank.reserves()},
+            "llm": {"in_flight": w.llm_in_flight, "calls_last_hour": w.llm_window.len(), "per_hour_cap": w.cfg.llm_calls_per_hour,
+                    "tokens_used": w.tokens_used, "token_budget": w.cfg.token_budget, "enabled": w.cfg.llm_enabled},
+        }),)
+    };
+    let path = app.db_path.clone();
+    let stats = tokio::task::spawn_blocking(move || db::open(&path).and_then(|c| db::llm_stats(&c))).await.ok().and_then(|r| r.ok());
+    let mut base = base;
+    base["llm"]["db"] = serde_json::to_value(stats.unwrap_or_default()).unwrap();
+    Json(base)
+}
+
+#[derive(Deserialize)]
+struct AgentsQ {
+    #[serde(default)]
+    all: bool,
+}
+
+async fn agents(State(app): State<App>, Query(q): Query<AgentsQ>) -> R {
+    let w = app.world.lock().unwrap();
+    let list: Vec<Value> = w
+        .agents
+        .values()
+        .filter(|a| q.all || a.status != Status::Dead)
+        .map(|a| {
+            json!({
+                "id": a.id, "name": a.name, "gender": a.gender, "tier": a.tier, "capability": a.capability,
+                "age": a.age_years, "lifespan": a.lifespan_years, "status": a.status, "mood": a.mood, "health": a.health,
+                "money": a.money, "activity": a.activity, "place": w.places.get(a.location as usize).map(|p| p.name.clone()),
+                "partner": a.partner.and_then(|p| w.agents.get(&p)).map(|p| p.name.clone()),
+                "spouse": a.spouse.and_then(|p| w.agents.get(&p)).map(|p| p.name.clone()),
+                "children": a.children.len(), "business": a.business.and_then(|b| w.businesses.get(&b)).map(|b| b.name.clone()),
+                "generation": a.generation, "heartbreaks": a.heartbreaks, "busy": a.busy, "cause_of_death": a.cause_of_death, "emotion": a.emotion, "affair": a.affair.is_some(), "karma": a.karma, "title": w.job_title(a.id),
+                "talents": w.best_talents(a.id, 3), "pregnant": a.pregnancy_known, "crisis": w.in_crisis(a.id), "satisfaction": w.job_satisfaction(a.id), "savings": w.savings_of(a.id), "debt": w.debt_of(a.id),
+                "temperament": w.temperament(a.id), "parents": a.parents, "kids": a.children,
+            })
+        })
+        .collect();
+    Json(json!({"ok": true, "agents": list}))
+}
+
+async fn agent_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
+    let base = {
+        let w = app.world.lock().unwrap();
+        let Some(a) = w.agents.get(&id) else { return err("no such agent") };
+        let rels: Vec<Value> = w
+            .rels
+            .values()
+            .filter(|r| r.a == id || r.b == id)
+            .map(|r| {
+                let other = if r.a == id { r.b } else { r.a };
+                json!({"with": other, "name": w.agents.get(&other).map(|o| o.name.clone()), "bond": r.bond,
+                       "affinity": r.affinity, "romance": r.romance, "trust": r.trust, "interactions": r.interactions})
+            })
+            .collect();
+        let project = a.project.and_then(|p| w.projects.get(&p)).map(|p| project_json(&w, p));
+        let past: Vec<Value> = w.projects.values().filter(|p| p.status != ProjectStatus::Active && (p.lead == id || p.collaborators.contains(&id))).map(|p| project_json(&w, p)).collect();
+        json!({"ok": true, "agent": a, "place": w.places.get(a.location as usize).map(|p| p.name.clone()), "relationships": rels, "project": project, "past_projects": past,
+            "daily_pay": if a.business.is_some() { 0.0 } else { crate::world::job_pay(a.workplace.and_then(|p| w.places.get(p as usize)).map(|p| p.kind), a) * crate::world::rank_pay_mult(a.job_rank) * w.tech.wage_mult() },
+            "job": a.workplace.and_then(|p| w.places.get(p as usize)).map(|p| p.name.clone()),
+            "title": w.job_title(id),
+            "dreams": w.dreams(id).iter().map(|(d, ok)| json!({"dream": d, "achieved": ok})).collect::<Vec<_>>(),
+            "talents": w.best_talents(id, 11), "temperament": w.temperament(id), "satisfaction": w.job_satisfaction(id),
+            "crisis": w.in_crisis(id), "cycle": w.cycle_phase(id), "pregnancy_weeks": if a.pregnancy_known { w.pregnancy_weeks(id) } else { None },
+            "grudges": a.grudges.iter().map(|(k, (v, why))| json!({"against": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
+            "owns": w.owned_by(id).iter().map(|p| w.places.get(*p as usize).map(|x| x.name.clone())).collect::<Vec<_>>(),
+            "savings": w.savings_of(id), "debt": w.debt_of(id),
+            "loans": w.bank.loans.iter().filter(|l| l.borrower == id).collect::<Vec<_>>(),
+            "alimony": w.alimony_of(id), "business_income": w.business_income(id), "deals": w.deals_of(id), "custody": w.custody_of(id), "court": w.court_of(id), "politics": w.politics_of(id), "education": w.education_of(id), "stocks": w.stocks_of(id), "commute": w.commute_json(id),
+            "family": w.tree_lines(id)})
+    };
+    let path = app.db_path.clone();
+    let (evs, top) = tokio::task::spawn_blocking(move || {
+        let c = db::open(&path).ok();
+        let evs = c.as_ref().and_then(|c| db::agent_events(c, id, 40).ok()).unwrap_or_default();
+        let top = c.as_ref().and_then(|c| db::shop_items(c, None, Some(id), 6).ok()).unwrap_or_default();
+        (evs, top)
+    })
+    .await
+    .unwrap_or_default();
+    let mut base = base;
+    base["events"] = serde_json::to_value(evs).unwrap();
+    base["top_items"] = json!(top.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>());
+    Json(base)
+}
+
+#[derive(Deserialize)]
+struct EventsQ {
+    #[serde(default)]
+    since: u64,
+    #[serde(default = "default_limit")]
+    limit: usize,
+    #[serde(default)]
+    kinds: Option<String>,
+}
+fn default_limit() -> usize {
+    100
+}
+
+async fn events(State(app): State<App>, Query(q): Query<EventsQ>) -> R {
+    if let Some(k) = q.kinds.clone() {
+        let kinds: Vec<String> = k.split(',').map(|s| s.trim().to_string()).collect();
+        let path = app.db_path.clone();
+        let lim = q.limit.min(1000) as u32;
+        let v = tokio::task::spawn_blocking(move || db::open(&path).and_then(|c| db::events_of_kinds(&c, &kinds, lim))).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+        return Json(json!({"ok": true, "events": v}));
+    }
+    let w = app.world.lock().unwrap();
+    let mut v: Vec<&Event> = w.feed.iter().filter(|e| e.id > q.since).collect();
+    if v.len() > q.limit {
+        v = v.split_off(v.len() - q.limit);
+    }
+    Json(json!({"ok": true, "events": v}))
+}
+
+/// Every conversation ever logged, straight from the database (the in-memory
+/// feed only keeps the last few hundred events, mostly activity).
+async fn conversations(State(app): State<App>, Query(q): Query<EventsQ>) -> R {
+    let path = app.db_path.clone();
+    let out = tokio::task::spawn_blocking(move || db::open(&path).and_then(|c| db::conversations(&c, q.since, q.limit as u32))).await;
+    match out {
+        Ok(Ok(v)) => Json(json!({"ok": true, "events": v})),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e),
+    }
+}
+
+async fn places(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let v: Vec<Value> = w
+        .places
+        .iter()
+        .map(|p| {
+            let here: Vec<Value> = w
+                .agents
+                .values()
+                .filter(|a| a.status != Status::Dead && a.location == p.id)
+                .map(|a| json!({"id": a.id, "name": a.name, "gender": a.gender, "tier": a.tier, "activity": a.activity,
+                                "status": a.status, "mood": a.mood, "age": a.age_years, "busy": a.busy, "emotion": a.emotion}))
+                .collect();
+            let residents = w.agents.values().filter(|a| a.status != Status::Dead && a.home == p.id).count();
+            let graves = if p.kind == PlaceKind::Cemetery { w.agents.values().filter(|a| a.status == Status::Dead).count() } else { 0 };
+            let business = w.businesses.values().find(|b| b.place == p.id).map(|b| json!({"name": b.name, "pitch": b.pitch, "funds": b.funds, "closed": b.closed}));
+            json!({"id": p.id, "name": p.name, "kind": p.kind, "here": here, "residents": residents, "graves": graves, "business": business})
+        })
+        .collect();
+    Json(json!({"ok": true, "places": v}))
+}
+
+fn project_json(w: &World, p: &Project) -> Value {
+    let name = |id: u64| w.agents.get(&id).map(|a| a.name.clone()).unwrap_or_default();
+    json!({
+        "id": p.id, "title": p.title, "question": p.question, "approach": p.approach, "field": p.field,
+        "lead": p.lead, "lead_name": name(p.lead),
+        "collaborators": p.collaborators.iter().map(|c| json!({"id": c, "name": name(*c)})).collect::<Vec<_>>(),
+        "progress": p.progress, "status": p.status, "notes": p.notes, "discovery": p.discovery, "summary": p.summary,
+        "started_year": p.started_year, "finished_year": p.finished_year, "thinking": p.awaiting,
+    })
+}
+
+async fn research(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut projects: Vec<&Project> = w.projects.values().collect();
+    projects.sort_by_key(|p| (p.status != ProjectStatus::Active, std::cmp::Reverse(p.id)));
+    let fields = [Field::Medicine, Field::Food, Field::Energy, Field::Transport, Field::Knowledge, Field::Society, Field::Faith];
+    let tech: Vec<Value> = fields.iter().map(|f| json!({"field": f, "level": w.tech.level(*f), "effect": f.effect()})).collect();
+    Json(json!({"ok": true, "projects": projects.iter().map(|p| project_json(&w, p)).collect::<Vec<_>>(), "tech": tech}))
+}
+
+async fn products(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let nm = |id: AgentId| w.agents.get(&id).map(|a| a.name.clone()).unwrap_or_else(|| format!("#{id}"));
+    let v: Vec<Value> = w
+        .products
+        .values()
+        .map(|p| {
+            let b = p.business.and_then(|b| w.businesses.get(&b));
+            json!({"id": p.id, "name": p.name, "field": p.field, "discovery": p.discovery, "blurb": p.blurb,
+                   "inventors": p.inventors.iter().map(|i| nm(*i)).collect::<Vec<_>>(),
+                   "business": b.map(|b| b.name.clone()), "business_place": b.map(|b| b.place),
+                   "maker": b.and_then(|b| b.founders.first().map(|f| nm(*f))), "open": b.map(|b| !b.closed).unwrap_or(false),
+                   "funds": b.map(|b| b.funds), "price": p.price, "unit_cost": p.unit_cost, "units_sold": p.units_sold,
+                   "revenue": p.revenue, "royalties": p.royalties, "contract": p.contract, "contract_income": p.contract_income,
+                   "launched_year": p.launched_year})
+        })
+        .collect();
+    Json(json!({"ok": true, "products": v}))
+}
+
+async fn shops(State(app): State<App>) -> R {
+    let stores: Vec<(u32, String, f64, usize)> = {
+        let w = app.world.lock().unwrap();
+        w.places
+            .iter()
+            .filter(|p| p.kind == PlaceKind::Supermarket)
+            .map(|p| (p.id, p.name.clone(), w.store_revenue.get(&p.id).copied().unwrap_or(0.0),
+                      w.agents.values().filter(|a| a.alive() && a.fav_store == Some(p.id)).count()))
+            .collect()
+    };
+    let path = app.db_path.clone();
+    let out = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let c = db::open(&path)?;
+        let mut v = Vec::new();
+        for (id, name, revenue, regulars) in stores {
+            let top = db::shop_items(&c, Some(id), None, 12)?;
+            v.push(json!({"id": id, "name": name, "revenue": revenue, "regulars": regulars,
+                "top_items": top.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>()}));
+        }
+        let all = db::shop_items(&c, None, None, 50)?;
+        Ok(json!({"ok": true, "stores": v, "items": all.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>()}))
+    })
+    .await;
+    match out {
+        Ok(Ok(v)) => Json(v),
+        Ok(Err(e)) => err(e),
+        Err(e) => err(e),
+    }
+}
+
+async fn businesses(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let list: Vec<_> = w
+        .businesses
+        .values()
+        .map(|b| {
+            let mut v = json!(b);
+            v["owners"] = json!(b.founders.iter().map(|f| w.agents.get(f).map(|a| a.name.clone())).collect::<Vec<_>>());
+            v["value"] = json!(w.company_value(b.id));
+            v["for_sale"] = json!(w.civic.company_sales.get(&b.id).map(|l| l.price));
+            v
+        })
+        .collect();
+    Json(json!({"ok": true, "businesses": list}))
+}
+
+async fn spawn(State(app): State<App>, body: Option<Json<SpawnRequest>>) -> R {
+    let req = body.map(|b| b.0).unwrap_or_default();
+    let mut w = app.world.lock().unwrap();
+    match w.spawn(GOD_ID, req) {
+        Some(id) => Json(json!({"ok": true, "agent": w.agents.get(&id)})),
+        None => err("population cap reached"),
+    }
+}
+
+async fn pause(State(app): State<App>) -> R {
+    app.abort_inflight();
+    let mut w = app.world.lock().unwrap();
+    if !w.paused {
+        w.sleep_all();
+    }
+    Json(json!({"ok": true, "paused": true}))
+}
+
+async fn resume(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    if w.paused {
+        w.wake_all();
+    }
+    Json(json!({"ok": true, "paused": false}))
+}
+
+async fn stop(State(app): State<App>) -> R {
+    app.shutdown.notify_one();
+    Json(json!({"ok": true, "stopping": true}))
+}
+
+async fn smite(State(app): State<App>, Path(id): Path<u64>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.smite(id) {
+        Ok(()) => Json(json!({"ok": true})),
+        Err(e) => err(e),
+    }
+}
+
+async fn bless(State(app): State<App>, Path(id): Path<u64>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.bless(id) {
+        Ok(()) => Json(json!({"ok": true})),
+        Err(e) => err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct WhisperReq {
+    agent_id: Option<u64>,
+    message: String,
+}
+
+async fn whisper(State(app): State<App>, Json(req): Json<WhisperReq>) -> R {
+    let job = {
+        let mut w = app.world.lock().unwrap();
+        let id = match req.agent_id {
+            Some(id) => id,
+            None => {
+                let alive: Vec<u64> = w.agents.values().filter(|a| a.status == Status::Alive && !a.busy).map(|a| a.id).collect();
+                if alive.is_empty() {
+                    return err("nobody is awake to hear you");
+                }
+                alive[rand::random_range(0..alive.len())]
+            }
+        };
+        match w.whisper(id, req.message) {
+            Ok(j) => j,
+            Err(e) => return err(e),
+        }
+    };
+    let id = job.agent;
+    app.dispatch(Job::Whisper(job));
+    Json(json!({"ok": true, "agent_id": id, "note": "they will answer shortly; watch the event feed"}))
+}
+
+async fn civic(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let nm = |id: AgentId| w.agents.get(&id).map(|a| a.name.clone()).unwrap_or_default();
+    let shops: Vec<Value> = w
+        .places
+        .iter()
+        .filter(|p| crate::world::civic_sale_price(p.kind).is_some())
+        .map(|p| {
+            let staff: Vec<String> = w.agents.values().filter(|a| a.alive() && a.workplace == Some(p.id)).map(|a| a.name.clone()).collect();
+            let lease = w.civic.leases.get(&p.id);
+            json!({"id": p.id, "name": p.name, "kind": p.kind, "owner": w.owner_of(p.id).map(nm), "for_sale": w.civic.for_sale.contains(&p.id),
+                   "tenant": lease.map(|l| nm(l.tenant)), "rent": lease.map(|l| l.rent), "lease_until": lease.map(|l| l.until),
+                   "price": w.shop_price(p.id), "takings": w.store_revenue.get(&p.id).copied().unwrap_or(0.0),
+                   "owner_income": w.civic.owner_income.get(&p.id).copied().unwrap_or(0.0), "staff": staff, "cuisine": w.cuisine_of(p.id)})
+        })
+        .collect();
+    let c = &w.civic;
+    Json(json!({"ok": true,
+        "mayor": c.mayor.map(nm), "mayor_since": c.mayor_since, "policy": c.policy, "policy_label": c.policy.as_deref().map(policy_label),
+        "approval": c.approval, "treasury": c.treasury, "next_election": c.next_election, "clerk": c.clerk.map(nm),
+        "candidates": c.candidates.iter().map(|k| json!({"name": nm(k.id), "policy": k.policy, "slogan": k.slogan})).collect::<Vec<_>>(),
+        "court": w.court_json(),
+        "politics": w.politics_json(),
+        "company_sales": c.company_sales.iter().map(|(b, l)| json!({"business": w.businesses.get(b).map(|x| x.name.clone()), "seller": nm(l.seller), "price": l.price, "since": l.since, "why": l.why})).collect::<Vec<_>>(),
+        "alimony": c.alimony.iter().map(|o| json!({"payer": nm(o.payer), "payee": nm(o.payee), "daily": o.daily, "from": o.from, "until": o.until, "paid": o.paid, "arrears": o.arrears})).collect::<Vec<_>>(),
+        "past_mayors": c.past_mayors.iter().map(|(m, a, b)| json!({"name": nm(*m), "from": a, "to": b})).collect::<Vec<_>>(),
+        "shops": shops,
+        "ads": c.ads.iter().filter(|(_, u)| **u > w.year).map(|(b, u)| json!({"business": w.businesses.get(b).map(|x| x.name.clone()), "until": u})).collect::<Vec<_>>(),
+        "weekday": WEEKDAYS[w.weekday()], "weekend": w.is_weekend(),
+        "festivals": w.upcoming_festivals().iter().map(|(n, y)| json!({"name": n, "year": y})).collect::<Vec<_>>(),
+        "cuisines_open": w.restaurants().iter().filter_map(|r| w.cuisine_of(*r)).collect::<Vec<_>>(),
+        "cuisines_all": CUISINES.iter().map(|c| c.0).collect::<Vec<_>>(),
+    }))
+}
+
+async fn sell(State(app): State<App>, Path(place): Path<String>) -> R {
+    let mut w = app.world.lock().unwrap();
+    let id = place.parse::<u32>().ok().or_else(|| {
+        let q = place.to_lowercase();
+        w.places.iter().find(|p| p.name.to_lowercase().contains(&q)).map(|p| p.id)
+    });
+    let Some(id) = id else { return err("no such place") };
+    // A company's premises: sell the company itself.
+    if let Some(bid) = w.businesses.values().find(|b| b.place == id && !b.closed).map(|b| b.id) {
+        return match w.list_company_for_sale(bid) {
+            Ok(m) => Json(json!({"ok": true, "result": m})),
+            Err(e) => err(e),
+        };
+    }
+    match w.list_for_sale(id) {
+        Ok(m) => Json(json!({"ok": true, "result": m})),
+        Err(e) => err(e),
+    }
+}
+
+async fn budget(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.budget_rca();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn politics(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.politics_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn education(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.education_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn rehab(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.rehab_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn growth(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.growth_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn mill(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.mill_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn transit(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.transit_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn gdp(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.gdp_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn market(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.market_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn police(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.police_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn court(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.court_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn family(State(app): State<App>, Path(id): Path<u64>) -> R {
+    let w = app.world.lock().unwrap();
+    if !w.agents.contains_key(&id) {
+        return err("no such agent");
+    }
+    let mut v = w.family_tree(id);
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn families(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    Json(json!({"ok": true, "families": w.all_families()}))
+}
+
+async fn bank(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let nm = |id: AgentId| w.agents.get(&id).map(|a| a.name.clone()).unwrap_or_default();
+    let b = &w.bank;
+    let mut savers: Vec<(String, f64)> = b.deposits.iter().map(|(k, v)| (nm(*k), *v)).collect();
+    savers.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap());
+    let staff: Vec<String> = w.bank_place().map(|p| w.agents.values().filter(|a| a.alive() && a.workplace == Some(p)).map(|a| a.name.clone()).collect()).unwrap_or_default();
+    Json(json!({"ok": true, "open": b.open, "savings_rate": SAVINGS_RATE, "base_loan_rate": BASE_LOAN_RATE,
+        "deposits": b.total_deposits(), "lent": b.total_lent(), "reserves": b.reserves(), "equity": b.equity,
+        "interest_paid": b.interest_paid, "invest_income": b.invest_income, "interest_earned": b.interest_earned, "written_off": b.written_off,
+        "loans_repaid": b.repaid, "loans_rejected": b.rejected, "staff": staff,
+        "savers": savers.iter().map(|(n, v)| json!({"name": n, "balance": v})).collect::<Vec<_>>(),
+        "loans": b.loans.iter().map(|l| json!({"borrower": nm(l.borrower), "principal": l.principal, "balance": l.balance, "rate": l.rate,
+            "daily": l.daily_payment, "purpose": l.purpose, "missed": l.missed, "taken": l.taken})).collect::<Vec<_>>(),
+        "defaulters": b.defaults.iter().map(|(k, v)| json!({"name": nm(*k), "defaults": v})).collect::<Vec<_>>()}))
+}
