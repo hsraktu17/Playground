@@ -269,12 +269,23 @@ pub fn llm_stats(conn: &Connection) -> Result<LlmStats> {
     )?)
 }
 
+/// Recent purchases (the last 20,000 shopping trips), totalled by store and item.
+pub fn recent_items_by_place(conn: &Connection) -> Result<Vec<(Option<i64>, String, i64, f64)>> {
+    let mut st = conn.prepare(
+        "SELECT e.place, json_extract(j.value, '$.item'), SUM(json_extract(j.value, '$.qty')), SUM(json_extract(j.value, '$.price'))
+         FROM (SELECT data, place FROM events WHERE kind = 'purchase' ORDER BY id DESC LIMIT 20000) e, json_each(e.data, '$.items') j
+         GROUP BY 1, 2",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, f64>(3)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Items bought, most popular first. Filter by store and/or buyer.
 pub fn shop_items(conn: &Connection, place: Option<u32>, agent: Option<AgentId>, limit: u32) -> Result<Vec<(String, i64, f64)>> {
     let mut st = conn.prepare(
         "SELECT json_extract(j.value, '$.item'), SUM(json_extract(j.value, '$.qty')), SUM(json_extract(j.value, '$.price'))
-         FROM events e, json_each(e.data, '$.items') j
-         WHERE e.kind = 'purchase' AND (?1 IS NULL OR e.place = ?1) AND (?2 IS NULL OR e.actor = ?2)
+         FROM (SELECT data, place, actor FROM events WHERE kind = 'purchase' ORDER BY id DESC LIMIT 20000) e, json_each(e.data, '$.items') j
+         WHERE (?1 IS NULL OR e.place = ?1) AND (?2 IS NULL OR e.actor = ?2)
          GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT ?3",
     )?;
     let rows = st.query_map(params![place, agent.map(|a| a as i64), limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, f64>(2)?)))?;
@@ -291,6 +302,16 @@ pub fn conversations(conn: &Connection, since: u64, limit: u32) -> Result<Vec<Ev
     );
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![since as i64, limit], row_to_event)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Latest happenings at one place (no routine activity changes).
+pub fn events_at(conn: &Connection, place: u32, limit: u32) -> Result<Vec<Event>> {
+    let mut st = conn.prepare(
+        "SELECT * FROM (SELECT id, world_year, real_ts, kind, actor, target, place, text, data FROM events
+         WHERE place = ?1 AND kind != 'activity' ORDER BY id DESC LIMIT ?2) ORDER BY id",
+    )?;
+    let rows = st.query_map(params![place as i64, limit], row_to_event)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 

@@ -45,6 +45,11 @@ struct Spec {
     keep: bool,
 }
 
+/// The kind of company that makes a field's products (its market).
+pub(super) fn house_of(f: Field) -> &'static str {
+    spec(f).house
+}
+
 fn spec(f: Field) -> Spec {
     let s = |noun, house, price, cost, blurb, buyer, keep| Spec { noun, house, price, cost, blurb, buyer, keep };
     match f {
@@ -157,7 +162,7 @@ impl World {
         let best = self
             .agents
             .values()
-            .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.money >= 150.0 && year - a.last_business_closed >= 3.0)
+            .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.money >= 150.0 && year - a.last_business_closed >= 3.0 && !self.is_teacher(a.id) && !self.venture_keeps(a.id))
             .map(|a| (a.id, self.entrepreneur_score(a) + rf(0.0, 0.15) as f64))
             .filter(|(_, s)| *s > 0.5)
             .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
@@ -221,11 +226,14 @@ impl World {
         let alive: Vec<AgentId> = p.inventors.iter().copied().filter(|i| self.agents.get(i).map(|a| a.alive()).unwrap_or(false)).collect();
         for i in &alive {
             if let Some(a) = self.agents.get_mut(i) {
-                a.money += royalty / alive.len() as f64;
+                a.earn("product royalties", royalty / alive.len() as f64);
             }
         }
         if let Some(b) = p.business.and_then(|b| self.businesses.get_mut(&b)) {
             b.funds += maker;
+        }
+        if let Some(b) = p.business {
+            self.biz_book(b, "product sales", maker);
         }
         let pm = self.products.get_mut(&prod).unwrap();
         pm.units_sold += qty as u64;
@@ -360,7 +368,7 @@ impl World {
             let alive: Vec<AgentId> = p.inventors.iter().copied().filter(|i| self.agents.get(i).map(|a| a.alive()).unwrap_or(false)).collect();
             for i in &alive {
                 if let Some(a) = self.agents.get_mut(i) {
-                    a.money += royalty / alive.len() as f64;
+                    a.earn("product royalties", royalty / alive.len() as f64);
                 }
             }
             if !alive.is_empty() {
@@ -369,6 +377,7 @@ impl World {
             if let Some(b) = self.businesses.get_mut(&bid) {
                 b.funds += income;
             }
+            self.biz_book(bid, "contracts", income);
             let pm = self.products.get_mut(&p.id).unwrap();
             pm.contract_income += income;
             pm.units_sold += units.round() as u64;
@@ -388,6 +397,7 @@ impl World {
                 let pay = gross - tax;
                 profit_tax += tax;
                 paid_out += gross;
+                self.biz_book(bid, "dividends", -gross);
                 self.pay_dividend(bid, pay);
             }
         }

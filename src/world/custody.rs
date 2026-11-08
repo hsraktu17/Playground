@@ -224,7 +224,7 @@ impl World {
                     part
                 };
                 if let Some(r) = self.agents.get_mut(&c.primary) {
-                    r.money += paid;
+                    r.earn("child support", paid);
                 }
                 c.paid += paid;
                 c.arrears = (c.arrears + c.support - paid).max(0.0);

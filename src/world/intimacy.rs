@@ -42,8 +42,10 @@ impl World {
             }
             "baby" => {
                 let longs = a.backstory.to_lowercase().contains("family");
-                let base = if longs { 0.7 } else { 0.25 + 0.3 * t.agreeableness as f64 };
-                base * (0.5 + r.romance as f64 * 0.5) * if a.money > 300.0 { 1.0 } else { 0.4 }
+                // The Growth Plan's baby bonus and child benefit make a family feel affordable.
+                let plan = self.plan_on();
+                let base = if longs { 0.7 } else { 0.25 + 0.3 * t.agreeableness as f64 } + if plan { 0.15 } else { 0.0 };
+                base * (0.5 + r.romance as f64 * 0.5) * if a.money > 300.0 || plan { 1.0 } else { 0.4 }
             }
             _ => 0.0,
         };
@@ -123,7 +125,15 @@ impl World {
                 continue;
             }
             let home = self.agents[&a].home;
-            if chance(if bond == Bond::Married { 0.25 } else { 0.15 }) && self.consent(a, b, "night", home) {
+            // The Growth Plan's date-night vouchers give couples more evenings together;
+            // a night still needs both to say yes, sober.
+            let plan = self.plan_on();
+            let p_night = match (bond == Bond::Married, plan) { (true, true) => 0.35, (true, false) => 0.25, (false, true) => 0.22, (false, false) => 0.15 };
+            if chance(p_night) && self.consent(a, b, "night", home) {
+                if plan {
+                    self.book("date-night vouchers", -8.0);
+                    *self.civic.growth_plan.spent.entry("date-night vouchers".into()).or_default() += 8.0;
+                }
                 let (na, nb) = (self.name(a), self.name(b));
                 {
                     let r = self.rel(a, b);
@@ -146,7 +156,7 @@ impl World {
             let k = key(a, b);
             let can_conceive = self.agents[&a].gender != self.agents[&b].gender;
             let expecting = [a, b].iter().any(|x| self.agents.get(x).map(|g| g.pregnant_since.is_some()).unwrap_or(false));
-            if can_conceive && !expecting && !self.civic.trying.contains(&k) && chance(0.03) && self.consent(a, b, "baby", home) {
+            if can_conceive && !expecting && !self.civic.trying.contains(&k) && chance(if self.plan_on() { 0.09 } else { 0.03 }) && self.consent(a, b, "baby", home) {
                 self.civic.trying.insert(k);
                 let (na, nb) = (self.name(a), self.name(b));
                 let wed = if bond == Bond::Married { "" } else { " — no wedding needed" };

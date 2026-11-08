@@ -126,6 +126,18 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/education", get(education))
         .route("/politics", get(politics))
         .route("/budget", get(budget))
+        .route("/place/{id}", get(place_detail))
+        .route("/business/{id}", get(business_detail))
+        .route("/school", get(school))
+        .route("/school/hire", post(hire_teacher))
+        .route("/school/hire_best", post(hire_best_teacher))
+        .route("/school/recruit", post(recruit_teachers))
+        .route("/school/release_weak", post(release_weak_teachers))
+        .route("/growth_plan", get(growth_plan).post(set_growth_plan))
+        .route("/election", get(election))
+        .route("/techlab", get(techlab))
+        .route("/ventures", get(ventures))
+        .route("/wealth", get(wealth))
         .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await?;
     println!(
@@ -273,14 +285,14 @@ async fn status(State(app): State<App>) -> R {
             "brain": if app.mock { "mock" } else { "claude" },
             "time_scale": w.cfg.time_scale,
             "population": {"alive": alive, "asleep": asleep, "dead": dead, "max": w.cfg.max_population},
-            "tiers": {"haiku": count_tier(Tier::Haiku), "sonnet": count_tier(Tier::Sonnet), "opus": count_tier(Tier::Opus)},
+            "tiers": {"haiku": count_tier(Tier::Haiku), "sonnet": count_tier(Tier::Sonnet), "opus": count_tier(Tier::Opus), "fable": count_tier(Tier::Fable)},
             "couples": {"married": married, "dating_or_engaged": dating},
             "businesses_open": w.businesses.values().filter(|b| !b.closed).count(),
             "research": {"active": w.projects.values().filter(|p| p.status == ProjectStatus::Active).count(),
                          "discoveries": w.projects.values().filter(|p| p.status == ProjectStatus::Succeeded).count(),
                          "failed": w.projects.values().filter(|p| p.status == ProjectStatus::Failed).count()},
             "events": w.next_event - 1,
-            "weekday": WEEKDAYS[w.weekday()], "weekend": w.is_weekend(),
+            "rainy": w.is_rainy(), "season": w.season(), "weekday": WEEKDAYS[w.weekday()], "weekend": w.is_weekend(),
             "mayor": w.civic.mayor.map(|m| w.agents.get(&m).map(|a| a.name.clone()).unwrap_or_default()),
             "treasury": w.civic.treasury,
             "next_festival": w.upcoming_festivals().first().map(|(n, y)| json!({"name": n, "year": y})),
@@ -426,10 +438,15 @@ async fn places(State(app): State<App>) -> R {
                 .map(|a| json!({"id": a.id, "name": a.name, "gender": a.gender, "tier": a.tier, "activity": a.activity,
                                 "status": a.status, "mood": a.mood, "age": a.age_years, "busy": a.busy, "emotion": a.emotion}))
                 .collect();
+            let mut here = here;
+            here.sort_by_key(|h| h["id"].as_u64().unwrap_or(0));
             let residents = w.agents.values().filter(|a| a.status != Status::Dead && a.home == p.id).count();
             let graves = if p.kind == PlaceKind::Cemetery { w.agents.values().filter(|a| a.status == Status::Dead).count() } else { 0 };
             let business = w.businesses.values().find(|b| b.place == p.id).map(|b| json!({"name": b.name, "pitch": b.pitch, "funds": b.funds, "closed": b.closed}));
-            json!({"id": p.id, "name": p.name, "kind": p.kind, "here": here, "residents": residents, "graves": graves, "business": business})
+            let (badge, trend, money) = w.place_badge(p.id);
+            let mood = if here.is_empty() { None } else { Some(here.iter().filter_map(|h| h["mood"].as_f64()).sum::<f64>() / here.len() as f64) };
+            json!({"id": p.id, "name": p.name, "kind": p.kind, "role": w.place_role(p.id), "here": here, "residents": residents, "graves": graves, "business": business,
+                   "badge": badge, "trend": trend, "money": money, "mood": mood, "site": w.site_json(p.id)})
         })
         .collect();
     Json(json!({"ok": true, "places": v}))
@@ -488,13 +505,27 @@ async fn shops(State(app): State<App>) -> R {
     let path = app.db_path.clone();
     let out = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
         let c = db::open(&path)?;
+        // One pass over recent purchases, split by store here.
+        let rows = db::recent_items_by_place(&c)?;
+        let top = |filter: &dyn Fn(Option<i64>) -> bool, n: usize| -> Vec<(String, i64, f64)> {
+            let mut m: std::collections::BTreeMap<String, (i64, f64)> = std::collections::BTreeMap::new();
+            for (_, item, q, p) in rows.iter().filter(|r| filter(r.0)) {
+                let e = m.entry(item.clone()).or_default();
+                e.0 += q;
+                e.1 += p;
+            }
+            let mut v: Vec<(String, i64, f64)> = m.into_iter().map(|(k, (q, p))| (k, q, p)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.total_cmp(&a.2)));
+            v.truncate(n);
+            v
+        };
         let mut v = Vec::new();
         for (id, name, revenue, regulars) in stores {
-            let top = db::shop_items(&c, Some(id), None, 12)?;
+            let t = top(&|pl| pl == Some(id as i64), 12);
             v.push(json!({"id": id, "name": name, "revenue": revenue, "regulars": regulars,
-                "top_items": top.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>()}));
+                "top_items": t.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>()}));
         }
-        let all = db::shop_items(&c, None, None, 50)?;
+        let all = top(&|_| true, 50);
         Ok(json!({"ok": true, "stores": v, "items": all.iter().map(|(n, q, p)| json!({"item": n, "qty": q, "spent": p})).collect::<Vec<_>>()}))
     })
     .await;
@@ -669,6 +700,118 @@ async fn politics(State(app): State<App>) -> R {
 async fn education(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
     let mut v = w.education_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn place_detail(State(app): State<App>, Path(id): Path<u32>) -> R {
+    let mut v = {
+        let w = app.world.lock().unwrap();
+        w.place_interior_json(id)
+    };
+    if v.is_null() {
+        return err("no such place");
+    }
+    let path = app.db_path.clone();
+    let evs = tokio::task::spawn_blocking(move || db::open(&path).and_then(|c| db::events_at(&c, id, 120))).await;
+    v["events"] = match evs {
+        Ok(Ok(e)) => json!(e),
+        _ => json!([]),
+    };
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn business_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.business_json(id);
+    if v.is_null() {
+        return err("no such business");
+    }
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn school(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.school_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn hire_teacher(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.hire_teacher(true) {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => err(e),
+    }
+}
+
+async fn hire_best_teacher(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.hire_best_teacher() {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct WantQ {
+    want: Option<usize>,
+}
+
+async fn recruit_teachers(State(app): State<App>, Query(q): Query<WantQ>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.recruit_top_teachers(q.want.unwrap_or(5).clamp(1, 12)) {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => err(e),
+    }
+}
+
+async fn release_weak_teachers(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    let t = w.release_weak_teachers(0.6);
+    Json(json!({"ok": true, "result": t}))
+}
+
+async fn growth_plan(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.growth_plan_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+#[derive(serde::Deserialize)]
+struct PlanBody {
+    active: bool,
+}
+
+async fn set_growth_plan(State(app): State<App>, Json(b): Json<PlanBody>) -> R {
+    let mut w = app.world.lock().unwrap();
+    let t = w.set_growth_plan(b.active);
+    Json(json!({"ok": true, "result": t}))
+}
+
+async fn ventures(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    Json(w.ventures_json())
+}
+
+async fn wealth(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    Json(w.wealth_json())
+}
+
+async fn techlab(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.tech_lab_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn election(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.election_json();
     v["ok"] = json!(true);
     Json(v)
 }

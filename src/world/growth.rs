@@ -98,7 +98,7 @@ impl World {
         self.agents
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.age_years < 65.0 && a.business.is_none() && a.project.is_none() && !taken.contains(&a.id) && a.workplace != Some(place))
-            .filter(|a| !self.is_official(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && a.job_rank <= 2)
+            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && a.job_rank <= 2)
             .filter(|a| a.workplace.map(|w| self.operator_of(w).is_none()).unwrap_or(true))
             .map(|a| (a.id, if a.workplace.is_none() { 1.0 } else { 0.0 } + a.traits.conscientiousness as f64 + rf(0.0, 0.5) as f64))
             .max_by(|x, y| x.1.total_cmp(&y.1))
@@ -141,8 +141,12 @@ impl World {
             }
             for s in &g.staff {
                 if let Some(a) = self.agents.get_mut(s) {
-                    a.money += STAFF_PAY;
+                    a.earn("wages", STAFF_PAY);
                 }
+            }
+            self.biz_book(bid, "staff wages", -wages);
+            for s in g.staff.clone() {
+                self.biz_paid(bid, s, STAFF_PAY);
             }
             // Export orders from other towns.
             if g.export > 0 {
@@ -155,6 +159,7 @@ impl World {
                     if let Some(b) = self.businesses.get_mut(&bid) {
                         b.funds += income;
                     }
+                    self.biz_book(bid, "export orders", income);
                     g.export_income += income;
                     if let Some(pm) = self.products.get_mut(&pid) {
                         pm.units_sold += units as u64;
@@ -238,6 +243,7 @@ impl World {
                             b.funds -= cost;
                         }
                         g.invested += cost;
+                        self.biz_book(bid, "investment", -cost);
                         g.annex = true;
                         self.civic.mill.tenant = Some((bid, self.year));
                         self.log("annex_leased", owner, None, mill, format!("{bname} has outgrown its workshop: {on} leased a factory floor at the Old Mill for ${:.0} a day (${cost:.0} to fit it out). Room for more machines and up to {} staff.", super::mill::ANNEX_RENT, MAX_STAFF + 4), json!({"business_id": bid}));
@@ -263,6 +269,7 @@ impl World {
                             b.funds -= cost;
                         }
                         g.invested += cost;
+                        self.biz_book(bid, "investment", -cost);
                         let text = match kind {
                             "export" => {
                                 g.export += 1;

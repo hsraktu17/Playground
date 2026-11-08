@@ -121,6 +121,27 @@ pub struct Civic {
     /// Growth state of each product company.
     #[serde(default)]
     pub growth: BTreeMap<u64, super::growth::Growth>,
+    #[serde(default)]
+    pub ledgers: BTreeMap<u64, super::ledger::Ledger>,
+    #[serde(default)]
+    pub school: super::school::School,
+    #[serde(default)]
+    pub growth_plan: super::growthplan::GrowthPlan,
+    #[serde(default)]
+    pub school_life: super::schoollife::SchoolLife,
+    /// The month (year*12) each lab last used its one AI call.
+    #[serde(default)]
+    pub lab_ai: BTreeMap<String, i64>,
+    /// Tech Lab results waiting for their monthly AI write-up: (lead, project, success).
+    #[serde(default)]
+    pub tech_ai_queue: Vec<(AgentId, u64, bool)>,
+    #[serde(default)]
+    pub takeovers: Vec<super::mergers::Takeover>,
+    #[serde(default)]
+    pub ventures: super::ventures::Ventures,
+    /// Cars made in Eden and who owns them.
+    #[serde(default)]
+    pub cars: super::cars::Cars,
     /// The Old Mill: town workshop and leasable annex.
     #[serde(default)]
     pub mill: super::mill::Mill,
@@ -139,6 +160,9 @@ pub struct Civic {
     /// Lifetime takings per owned shop for the owner.
     #[serde(default)]
     pub owner_income: BTreeMap<u32, f64>,
+    /// Campaign donations, spending and scandals.
+    #[serde(default)]
+    pub finance: super::finance::CampaignFinance,
 }
 
 fn half() -> f32 {
@@ -203,7 +227,7 @@ impl World {
                 let cut = amount * owner_share(kind);
                 let tax = cut * self.tax_rate();
                 if let Some(a) = self.agents.get_mut(&o) {
-                    a.money += cut - tax;
+                    a.earn("shop takings", cut - tax);
                 }
                 match self.civic.leases.get_mut(&place) {
                     Some(l) => l.takings += cut - tax,
@@ -387,6 +411,7 @@ impl World {
             if let Some(b) = self.businesses.get_mut(&bid) {
                 b.funds -= cost;
             }
+            self.biz_book(bid, "advertising", -cost);
             self.civic.ads.insert(bid, self.year + (14.0 + 20.0 * selling) / 365.0);
             let medium = pick(&["put posters up all over town", "hung a banner over the market", "paid the cafe to hand out flyers", "painted a sign by the lake road", "hired a kid to shout it from the park bench"]);
             let pitch = match &product {
@@ -409,15 +434,24 @@ impl World {
         self.places.iter().find(|p| p.name.contains("Town Hall")).map(|p| p.id).unwrap_or_else(|| self.place_of(PlaceKind::Office))
     }
 
+    /// How well-liked someone is: one point per warm relationship, plus half
+    /// their total affinity. Worked out for everyone in one pass over the
+    /// relationships, once per Eden day (it was rescanned on every call).
     pub(super) fn influence(&self, id: AgentId) -> f64 {
-        let mut s = 0.0;
-        for r in self.rels.values().filter(|r| r.a == id || r.b == id) {
-            if r.affinity > 0.3 {
-                s += 1.0;
+        let day = (self.year * 365.0).floor() as i64;
+        let mut cache = self.influence_cache.borrow_mut();
+        if cache.as_ref().map(|c| c.0 != day).unwrap_or(true) {
+            let mut m: HashMap<AgentId, f64> = HashMap::new();
+            for r in self.rels.values() {
+                let v = if r.affinity > 0.3 { 1.0 } else { 0.0 } + r.affinity as f64 * 0.5;
+                *m.entry(r.a).or_default() += v;
+                if r.b != r.a {
+                    *m.entry(r.b).or_default() += v;
+                }
             }
-            s += r.affinity as f64 * 0.5;
+            *cache = Some((day, m));
         }
-        s
+        cache.as_ref().and_then(|c| c.1.get(&id).copied()).unwrap_or(0.0)
     }
 
     fn platform(&self, id: AgentId) -> &'static str {
@@ -451,7 +485,7 @@ impl World {
                 .agents
                 .values()
                 .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.workplace.is_some())
-                .map(|a| (a.id, crate::world::job_pay(a.workplace.and_then(|w| self.places.get(w as usize)).map(|p| p.kind), a) * career::rank_pay_mult(a.job_rank) * wm * rate))
+                .map(|a| (a.id, crate::world::job_pay(a.workplace.and_then(|w| self.places.get(w as usize)).map(|p| p.kind), a) * career::rank_pay_mult(a.job_rank) * self.teacher_pay_mult(a.id) * wm * rate))
                 .collect();
             for (id, t) in workers {
                 if let Some(a) = self.agents.get_mut(&id) {
@@ -469,6 +503,7 @@ impl World {
         if self.civic.candidates.is_empty() && now >= self.civic.next_election - 30.0 / 365.0 && now < self.civic.next_election {
             self.open_campaign();
         }
+        self.campaign_finance_day();
         if !self.civic.candidates.is_empty() && now < self.civic.next_election && chance(0.3) {
             let c = self.civic.candidates[rand::random_range(0..self.civic.candidates.len())].clone();
             let cn = self.name(c.id);
@@ -498,7 +533,7 @@ impl World {
             let pay = if self.civic.treasury <= 40.0 { 0.0 } else if self.austerity() { 20.0 } else { 40.0 };
             self.book("mayor's stipend", -pay);
             if let Some(a) = self.agents.get_mut(&m) {
-                a.money += pay;
+                a.earn("mayor's stipend", pay);
             }
             self.apply_policy();
             if self.civic.approval < 0.15 && now - self.civic.mayor_since > 0.1 && !self.civic.politics.acting_mayor {
@@ -590,30 +625,76 @@ impl World {
         self.log("election_called", GOD_ID, None, Some(th), format!("Town Hall announces Eden's mayoral election: {n} candidates, voting in a month."), json!({}));
     }
 
+    /// How much a voter likes a candidate, before the luck of polling day.
+    pub(super) fn vote_score(&self, v: AgentId, c: &Candidate) -> f64 {
+        if c.id == v {
+            return 99.0;
+        }
+        let vt = &self.agents[&v].traits;
+        let aff = self.rels.get(&key(v, c.id)).map(|r| r.affinity).unwrap_or(0.0) as f64;
+        let fit = match c.policy.as_str() {
+            "festivals" => vt.extraversion,
+            "low_taxes" => vt.conscientiousness,
+            "health" => vt.agreeableness,
+            "science" | "business" => vt.openness,
+            "parks" => 1.0 - vt.neuroticism,
+            _ => 0.5,
+        } as f64;
+        aff * 1.5 + fit * 0.6 + self.agents[&c.id].karma as f64 * 0.5 + self.party_bonus(v, c.id) + self.record_vote(v, c.id) + self.money_edge(c.id)
+    }
+
+    /// The campaign as it stands: an opinion poll of every adult (no luck).
+    pub fn election_json(&self) -> serde_json::Value {
+        let voters: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult()).map(|a| a.id).collect();
+        let mut poll: BTreeMap<AgentId, (u32, Vec<String>)> = self.civic.candidates.iter().map(|c| (c.id, (0, vec![]))).collect();
+        let mut undecided = 0;
+        for v in &voters {
+            let mut sc: Vec<(AgentId, f64)> = self.civic.candidates.iter().map(|c| (c.id, self.vote_score(*v, c))).collect();
+            sc.sort_by(|x, y| y.1.total_cmp(&x.1));
+            match sc.as_slice() {
+                [a, b, ..] if a.1 - b.1 < 0.15 => undecided += 1,
+                [a, ..] => {
+                    let e = poll.get_mut(&a.0).unwrap();
+                    e.0 += 1;
+                    if e.1.len() < 6 {
+                        e.1.push(self.name(*v));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let n = voters.len().max(1) as f64;
+        let cands: Vec<serde_json::Value> = self
+            .civic
+            .candidates
+            .iter()
+            .map(|c| {
+                let a = self.agents.get(&c.id);
+                let (votes, fans) = poll.get(&c.id).cloned().unwrap_or_default();
+                json!({"id": c.id, "name": self.name(c.id), "party": self.party_of(c.id), "policy": policy_label(&c.policy), "slogan": c.slogan,
+                       "poll": votes as f64 / n, "backers": fans, "age": a.map(|a| a.age_years), "karma": a.map(|a| a.karma),
+                       "incumbent": self.civic.mayor == Some(c.id), "title": self.job_title(c.id), "influence": self.influence(c.id),
+                       "money": self.finance_json(c.id)})
+            })
+            .collect();
+        json!({
+            "mayor": self.civic.mayor.map(|m| self.name(m)), "mayor_id": self.civic.mayor, "mayor_since": self.civic.mayor_since,
+            "policy": self.civic.policy.as_deref().map(policy_label), "approval": self.civic.approval,
+            "next_election": self.civic.next_election, "days_left": ((self.civic.next_election - self.year) * 365.0).max(0.0),
+            "campaign_open": !self.civic.candidates.is_empty(), "candidates": cands, "last_money": self.civic.finance.last, "undecided": undecided as f64 / n, "voters": voters.len(),
+            "past_mayors": self.civic.past_mayors.iter().rev().take(8).map(|(m, a, b)| json!({"name": self.name(*m), "from": a, "to": b})).collect::<Vec<_>>(),
+        })
+    }
+
     fn hold_election(&mut self) {
         let th = self.town_hall();
         let cands = std::mem::take(&mut self.civic.candidates);
         let voters: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult()).map(|a| a.id).collect();
         let mut votes: BTreeMap<AgentId, u32> = cands.iter().map(|c| (c.id, 0)).collect();
         for v in &voters {
-            let vt = self.agents[v].traits.clone();
             let best = cands
                 .iter()
-                .map(|c| {
-                    if c.id == *v {
-                        return (c.id, 99.0);
-                    }
-                    let aff = self.rels.get(&key(*v, c.id)).map(|r| r.affinity).unwrap_or(0.0) as f64;
-                    let fit = match c.policy.as_str() {
-                        "festivals" => vt.extraversion,
-                        "low_taxes" => vt.conscientiousness,
-                        "health" => vt.agreeableness,
-                        "science" | "business" => vt.openness,
-                        "parks" => 1.0 - vt.neuroticism,
-                        _ => 0.5,
-                    } as f64;
-                    (c.id, aff * 1.5 + fit * 0.6 + self.agents[&c.id].karma as f64 * 0.5 + self.party_bonus(*v, c.id) + self.record_vote(*v, c.id) + rf(-0.3, 0.3) as f64)
-                })
+                .map(|c| (c.id, self.vote_score(*v, c) + rf(-0.3, 0.3) as f64))
                 .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap());
             if let Some((c, _)) = best {
                 *votes.get_mut(&c).unwrap() += 1;
@@ -637,6 +718,8 @@ impl World {
         self.civic.policy = Some(policy.clone());
         self.civic.approval = (wv as f32 / voters.len().max(1) as f32).max(0.4);
         self.civic.next_election = self.year + 1.0;
+        let ids: Vec<AgentId> = cands.iter().map(|c| c.id).collect();
+        self.close_campaign_finance(&ids, winner);
         let clerk = self
             .rels
             .values()
@@ -721,6 +804,7 @@ impl World {
                     if let Some(bz) = self.businesses.get_mut(&b) {
                         bz.funds += 8.0;
                     }
+                    self.biz_book(b, "town subsidy", 8.0);
                     self.book("business subsidies", -8.0);
                 }
             }

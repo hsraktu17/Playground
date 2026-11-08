@@ -98,7 +98,7 @@ impl World {
 
     /// The mayor and the judge hold office; nobody poaches them for other jobs.
     pub fn is_official(&self, id: AgentId) -> bool {
-        self.civic.mayor == Some(id) || self.is_judge(id) || self.civic.police.contains(&id) || self.civic.transit.drivers.contains(&id) || self.civic.mill.crew.contains(&id)
+        self.civic.mayor == Some(id) || self.is_judge(id) || self.civic.police.contains(&id) || self.civic.transit.drivers.contains(&id) || self.civic.mill.crew.contains(&id) || self.is_teacher(id) || self.is_tech_staff(id) || self.is_venture_staff(id)
     }
 
     pub fn in_jail(&self, id: AgentId) -> bool {
@@ -318,7 +318,7 @@ impl World {
                     let fee = (0.1 * c.claim).max(150.0).round();
                     let got = self.collect(c.defendant, fee);
                     if let Some(a) = self.agents.get_mut(&l) {
-                        a.money += got;
+                        a.earn("court awards", got);
                     }
                     self.civic.cases[i].lawyer = Some(l);
                     let ln = self.name(l);
@@ -332,7 +332,7 @@ impl World {
                     if a.money + self.savings_of(c.defendant) >= c.claim * 0.7 && chance(0.04 * (0.5 + a.traits.agreeableness as f64)) {
                         let amt = self.collect(c.defendant, (c.claim * 0.7).round());
                         if let Some(x) = self.agents.get_mut(&p) {
-                            x.money += amt;
+                            x.earn("court awards", amt);
                         }
                         self.clear_arrears(c.defendant, p, amt);
                         self.civic.cases[i].status = "settled".into();
@@ -383,7 +383,7 @@ impl World {
                 continue;
             }
             self.agents.get_mut(&payer).unwrap().money -= take;
-            self.agents.get_mut(&payee).unwrap().money += take;
+            self.agents.get_mut(&payee).unwrap().earn("court awards", take);
             self.clear_arrears(payer, payee, take);
             let left = owed - take;
             if left <= 0.5 {
@@ -489,7 +489,7 @@ impl World {
         match c.plaintiff {
             Some(p) => {
                 if let Some(x) = self.agents.get_mut(&p) {
-                    x.money += paid;
+                    x.earn("court awards", paid);
                 }
                 if c.kind == "support" {
                     self.clear_arrears(c.defendant, p, paid);

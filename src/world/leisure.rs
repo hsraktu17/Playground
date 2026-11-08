@@ -365,7 +365,7 @@ impl World {
         let crowd: Vec<AgentId> = self.agents.values().filter(|o| o.id != id && o.location == pub_ && o.status == Status::Alive).map(|o| o.id).collect();
         let tips = crowd.len() as f64 * rf(1.0, 4.0) as f64;
         if let Some(a) = self.agents.get_mut(&id) {
-            a.money += tips;
+            a.earn("tips", tips);
             let t = a.talents.entry(talent.into()).or_insert(0.0);
             *t = (*t + 0.005 * (1.0 - *t)).min(1.0);
         }

@@ -151,7 +151,7 @@ impl World {
                 part
             };
             if let Some(r) = self.agents.get_mut(&o.payee) {
-                r.money += paid;
+                r.earn("alimony", paid);
             }
             o.paid += paid;
             o.arrears = (o.arrears + o.daily - paid).max(0.0);

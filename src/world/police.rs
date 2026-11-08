@@ -143,7 +143,7 @@ impl World {
         for (p, amt) in pay {
             self.book("police wages", -amt);
             if let Some(a) = self.agents.get_mut(&p) {
-                a.money += amt;
+                a.earn("wages", amt);
             }
         }
         // Investigate open thefts.
@@ -168,7 +168,7 @@ impl World {
                 let (on, tn, vn) = (self.name(officer), self.name(c.thief), self.name(c.victim));
                 let back = c.amount.min(self.agents[&c.thief].money.max(0.0));
                 self.agents.get_mut(&c.thief).unwrap().money -= back;
-                self.agents.get_mut(&c.victim).unwrap().money += back;
+                self.agents.get_mut(&c.victim).unwrap().earn("court awards", back);
                 self.log("police_solved", officer, Some(c.thief), Some(court), format!("Officer {on} tracked down {tn} for stealing ${:.0} from {vn}; ${back:.0} was recovered and the case goes to court.", c.amount), json!({"amount": c.amount, "recovered": back}));
                 self.karma(officer, 0.03);
                 self.feel(c.victim, "grateful");

@@ -56,7 +56,7 @@ impl World {
         self.agents
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.age_years < 63.0 && a.business.is_none() && a.project.is_none() && a.workplace != Some(mill))
-            .filter(|a| !self.is_official(a.id) && !self.is_company_staff(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && a.job_rank <= 2 && !self.civic.students.contains_key(&a.id))
+            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.is_company_staff(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && a.job_rank <= 2 && !self.civic.students.contains_key(&a.id))
             .filter(|a| a.workplace.map(|w| self.operator_of(w).is_none() && !self.businesses.values().any(|b| b.place == w && b.founders.contains(&a.id))).unwrap_or(true))
             .map(|a| (a.id, a.talents.get("carpentry").copied().unwrap_or(0.0) as f64 + if a.workplace.is_none() { 0.5 } else { 0.0 } + 0.2 * a.traits.conscientiousness as f64))
             .filter(|x| x.1 > 0.2)
@@ -121,6 +121,7 @@ impl World {
                 self.end_annex(bid, "the company closed");
             } else if funds >= ANNEX_RENT + super::growth::FLOOR {
                 self.businesses.get_mut(&bid).unwrap().funds -= ANNEX_RENT;
+                self.biz_book(bid, "annex rent", -ANNEX_RENT);
                 self.book("Old Mill rent", ANNEX_RENT);
                 self.civic.mill.rent_missed = 0;
             } else {

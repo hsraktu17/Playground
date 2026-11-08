@@ -56,6 +56,9 @@ pub struct Reply {
     pub summary: Option<String>,
     #[serde(default)]
     pub emotion: Option<String>,
+    /// Only asked for after a whisper: the project they'd build, if any.
+    #[serde(default)]
+    pub venture: Option<serde_json::Value>,
 }
 
 pub const REPLY_SCHEMA: &str = r#"Respond with ONLY a JSON object, no prose, no code fences:
@@ -122,8 +125,36 @@ impl Brain {
     }
 }
 
+/// Set once Fable has been refused (CLI too old, or the account has no usage
+/// credits for it): Fable minds then think with Opus until Eden restarts.
+static FABLE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 async fn call_claude(
     req: &BrainRequest,
+    cwd: &PathBuf,
+    timeout: Duration,
+    max_usd: f64,
+    rec: &mut LlmCallRecord,
+) -> anyhow::Result<String> {
+    use std::sync::atomic::Ordering;
+    if req.tier != Tier::Fable {
+        return call_claude_model(req, req.tier.model_alias(), cwd, timeout, max_usd, rec).await;
+    }
+    if !FABLE_REFUSED.load(Ordering::Relaxed) {
+        match call_claude_model(req, req.tier.model_alias(), cwd, timeout, max_usd, rec).await {
+            Err(e) if e.to_string().contains("does not support this model") || e.to_string().contains("requires usage credits") => {
+                eprintln!("[brain] Fable isn't available here ({}); Fable minds use Opus until Eden restarts", if e.to_string().contains("credits") { "needs usage credits" } else { "update the claude CLI" });
+                FABLE_REFUSED.store(true, Ordering::Relaxed);
+            }
+            r => return r,
+        }
+    }
+    call_claude_model(req, Tier::Opus.model_alias(), cwd, timeout, max_usd, rec).await
+}
+
+async fn call_claude_model(
+    req: &BrainRequest,
+    model: &str,
     cwd: &PathBuf,
     timeout: Duration,
     max_usd: f64,
@@ -132,7 +163,7 @@ async fn call_claude(
     use tokio::io::AsyncWriteExt;
     let mut cmd = tokio::process::Command::new("claude");
     cmd.arg("-p")
-        .args(["--model", req.tier.model_alias()])
+        .args(["--model", model])
         .args(["--effort", req.capability.effort()])
         .args(["--output-format", "json"])
         .arg("--no-session-persistence")

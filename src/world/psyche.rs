@@ -412,7 +412,7 @@ impl World {
                 x.money -= 60.0;
             }
             if let Some(x) = self.agents.get_mut(&o) {
-                x.money += 60.0;
+                x.earn("gifts", 60.0);
             }
             format!("{hn} quietly lent {on} $60 to get through the week.")
         } else {

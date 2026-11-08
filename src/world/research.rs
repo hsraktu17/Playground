@@ -112,6 +112,28 @@ impl World {
         a.workplace.and_then(|w| self.places.get(w as usize)).map(|p| p.kind == PlaceKind::ResearchLab).unwrap_or(false)
     }
 
+    /// Each lab may make one AI call per game month; the rest of the month
+    /// its work runs on rules.
+    pub(super) fn lab_ai_ready(&mut self, lab: &str) -> bool {
+        let month = (self.year * 12.0).floor() as i64;
+        self.llm_possible() && self.civic.lab_ai.get(lab) != Some(&month) && self.llm_available()
+    }
+
+    pub(super) fn mark_lab_ai(&mut self, lab: &str) {
+        self.civic.lab_ai.insert(lab.to_string(), (self.year * 12.0).floor() as i64);
+    }
+
+    /// Send queued Tech Lab write-ups to the model.
+    pub(super) fn drain_lab_ai(&mut self, jobs: &mut Vec<Job>) {
+        for (id, pid, ok) in std::mem::take(&mut self.civic.tech_ai_queue) {
+            if self.agents.get(&id).map(|a| a.alive()).unwrap_or(false) && self.projects.contains_key(&pid) {
+                jobs.push(Job::Research(self.make_research_job(id, Some(pid), Stage::Result(ok))));
+            } else if self.projects.contains_key(&pid) {
+                self.finish_project(pid, ok, None);
+            }
+        }
+    }
+
     fn llm_possible(&self) -> bool {
         self.cfg.llm_enabled && self.tokens_used < self.cfg.token_budget
     }
@@ -126,7 +148,7 @@ impl World {
         if a.busy {
             return;
         }
-        let base = 0.02 * Self::smarts_of(a) * (0.6 + 0.6 * a.traits.conscientiousness) * self.tech.research_mult() * rf(0.6, 1.4);
+        let base = 0.02 * Self::smarts_of(a) * (0.6 + 0.6 * a.traits.conscientiousness) * self.tech.research_mult() * self.plan_research_mult() * rf(0.6, 1.4);
         let has_project = a.project.is_some();
         let rate = if has_project { base * self.lab_supply_bonus(id, dd) } else { base };
         let Some(a) = self.agents.get(&id) else { return };
@@ -134,16 +156,15 @@ impl World {
             None => {
                 // A crowded lab: join someone's bench instead of starting yet another project.
                 let lab = self.place_of(PlaceKind::ResearchLab);
-                let active: Vec<AgentId> = self.projects.values().filter(|p| p.status == ProjectStatus::Active && p.collaborators.len() < 2).map(|p| p.lead).filter(|l| *l != id).collect();
+                let active: Vec<AgentId> = self.projects.values().filter(|p| p.status == ProjectStatus::Active && p.lab.is_none() && p.collaborators.len() < 2).map(|p| p.lead).filter(|l| *l != id).collect();
                 if active.len() >= 4 && chance(0.6) {
                     let lead = active[rand::random_range(0..active.len())];
                     self.collaborate(lead, id, Some(true), lab);
                     return;
                 }
-                if self.llm_possible() {
-                    if self.llm_available() {
-                        jobs.push(Job::Research(self.make_research_job(id, None, Stage::Choose)));
-                    }
+                if self.lab_ai_ready("research") {
+                    self.mark_lab_ai("research");
+                    jobs.push(Job::Research(self.make_research_job(id, None, Stage::Choose)));
                 } else {
                     self.start_project_fallback(id);
                 }
@@ -181,20 +202,18 @@ impl World {
                             o
                         }
                     };
-                    if self.llm_possible() {
-                        if self.llm_available() {
-                            jobs.push(Job::Research(self.make_research_job(id, Some(pid), Stage::Result(outcome))));
-                        }
+                    if self.lab_ai_ready("research") {
+                        self.mark_lab_ai("research");
+                        jobs.push(Job::Research(self.make_research_job(id, Some(pid), Stage::Result(outcome))));
                     } else {
                         self.finish_project(pid, outcome, None);
                     }
                 } else {
                     let due = if progress >= 0.67 { 2 } else if progress >= 0.34 { 1 } else { 0 };
                     if due > notes_done {
-                        if self.llm_possible() {
-                            if self.llm_available() {
-                                jobs.push(Job::Research(self.make_research_job(id, Some(pid), Stage::Note(due))));
-                            }
+                        if self.lab_ai_ready("research") {
+                            self.mark_lab_ai("research");
+                            jobs.push(Job::Research(self.make_research_job(id, Some(pid), Stage::Note(due))));
                         } else {
                             let p = self.projects.get_mut(&pid).unwrap();
                             p.notes_done = due;
@@ -368,7 +387,7 @@ impl World {
         }
     }
 
-    fn new_project(&mut self, lead: AgentId, title: String, question: String, approach: String, field: Field) -> u64 {
+    pub(super) fn new_project(&mut self, lead: AgentId, title: String, question: String, approach: String, field: Field) -> u64 {
         let id = self.next_project;
         self.next_project += 1;
         self.projects.insert(
@@ -391,6 +410,7 @@ impl World {
                 notes_done: 0,
                 awaiting: false,
                 outcome: None,
+                lab: None,
             },
         );
         if let Some(a) = self.agents.get_mut(&lead) {
@@ -411,8 +431,8 @@ impl World {
         self.log("research_started", id, None, Some(lab), format!("{name} began researching \"{t}\" ({}): {q}", f.label()), serde_json::json!({"project_id": pid, "field": f, "rule_based": true}));
     }
 
-    fn finish_project(&mut self, pid: u64, ok: bool, reply: Option<Reply>) {
-        let lab = self.place_of(PlaceKind::ResearchLab);
+    pub(super) fn finish_project(&mut self, pid: u64, ok: bool, reply: Option<Reply>) {
+        let lab = self.projects.get(&pid).and_then(|p| p.lab).unwrap_or_else(|| self.place_of(PlaceKind::ResearchLab));
         let year = self.year;
         let Some(p) = self.projects.get_mut(&pid) else { return };
         p.status = if ok { ProjectStatus::Succeeded } else { ProjectStatus::Failed };
@@ -444,7 +464,7 @@ impl World {
                 a.project = None;
                 if ok {
                     a.merit += if i == 0 { 60.0 } else { 30.0 };
-                    a.money += if i == 0 { 600.0 } else { 300.0 };
+                    a.earn("research prizes", if i == 0 { 600.0 } else { 300.0 });
                     a.mood = (a.mood + 0.4).min(1.0);
                     a.remember(format!("Our research \"{title}\" succeeded: {}!", discovery.clone().unwrap_or_default()));
                 } else {
@@ -563,7 +583,7 @@ impl World {
         let orphans: Vec<u64> = self
             .projects
             .values()
-            .filter(|p| p.status == ProjectStatus::Active && !p.awaiting && !at_bench(self, p.lead, p.id))
+            .filter(|p| p.status == ProjectStatus::Active && p.lab.is_none() && !p.awaiting && !at_bench(self, p.lead, p.id))
             .map(|p| p.id)
             .collect();
         for pid in orphans {

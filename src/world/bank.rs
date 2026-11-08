@@ -131,7 +131,7 @@ impl World {
             return 0.0;
         }
         let kind = a.workplace.and_then(|w| self.places.get(w as usize)).map(|p| p.kind);
-        job_pay(kind, a) * career::rank_pay_mult(a.job_rank) * self.tech.wage_mult() * self.degree_mult(id)
+        job_pay(kind, a) * career::rank_pay_mult(a.job_rank) * self.tech.wage_mult() * self.degree_mult(id) * self.teacher_pay_mult(id)
     }
 
     /// Ask for a loan. Returns true if approved (money is handed over).
@@ -203,10 +203,17 @@ impl World {
         let place = self.bank_place();
         // Interest on savings, paid from the bank's capital.
         let mut paid = 0.0;
-        for v in self.bank.deposits.values_mut() {
+        let mut earned: Vec<(AgentId, f64)> = Vec::new();
+        for (id, v) in self.bank.deposits.iter_mut() {
             let i = (v.min(BIG_BALANCE) * SAVINGS_RATE + (*v - BIG_BALANCE).max(0.0) * BIG_RATE) / 365.0;
             *v += i;
             paid += i;
+            earned.push((*id, i));
+        }
+        for (id, i) in earned {
+            if let Some(a) = self.agents.get_mut(&id) {
+                a.note_income("savings interest", i);
+            }
         }
         let invest = self.bank.reserves().max(0.0) * INVEST_RATE / 365.0;
         self.bank.equity += invest - paid;
@@ -221,7 +228,7 @@ impl World {
                     .agents
                     .values()
                     .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.project.is_none() && a.workplace != Some(bp))
-                    .filter(|a| !self.is_official(a.id) && !self.is_company_staff(a.id) && a.workplace.map(|w| !self.civic.owners.contains_key(&w)).unwrap_or(true))
+                    .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.is_company_staff(a.id) && a.workplace.map(|w| !self.civic.owners.contains_key(&w)).unwrap_or(true))
                     .filter(|a| self.job_satisfaction(a.id).map(|s| s < 0.8).unwrap_or(true))
                     .max_by(|x, y| x.traits.conscientiousness.partial_cmp(&y.traits.conscientiousness).unwrap())
                     .map(|a| a.id);

@@ -86,7 +86,9 @@ impl World {
             let days = self.civic.schooling.get(&l).copied().unwrap_or(0.0);
             let n = self.name(l);
             let sch = self.places.iter().find(|p| p.name.contains("School")).map(|p| p.id);
-            if days >= 0.4 * SCHOOL_DAYS {
+            // Weak marks cost the diploma even with good attendance.
+            let marks = self.pupil_average(l).unwrap_or(50.0);
+            if days >= 0.4 * SCHOOL_DAYS && marks >= 35.0 {
                 self.civic.diplomas.insert(l, self.year);
                 self.log("school_graduated", l, None, sch, format!("{n} finished Eden School and got their diploma."), json!({"days": days}));
                 self.feel(l, "proud");

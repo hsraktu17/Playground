@@ -92,7 +92,7 @@ impl World {
             .agents
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.id != owner && a.business.is_none() && a.project.is_none() && a.workplace != Some(place))
-            .filter(|a| !self.is_official(a.id) && !self.is_company_staff(a.id) && !self.civic.owners.values().any(|o| *o == a.id))
+            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.is_company_staff(a.id) && !self.civic.owners.values().any(|o| *o == a.id))
             .filter(|a| a.workplace.map(|w| !self.civic.owners.contains_key(&w)).unwrap_or(true))
             .map(|a| (a.id, a.talents.get("cooking").copied().unwrap_or(0.0) + self.rels.get(&key(a.id, owner)).map(|r| r.affinity).unwrap_or(0.0) * 0.3))
             .filter(|(_, s)| *s > 0.25)

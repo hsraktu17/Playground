@@ -12,6 +12,30 @@ use ratatui::{DefaultTerminal, Frame};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+mod boards;
+mod catalog;
+mod election;
+mod inside;
+mod map;
+mod people;
+mod portrait;
+mod wealth;
+
+/// What fills the screen. The stack lets Esc walk back out: Map → building → person.
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Screen {
+    Map,
+    Inside(u64),
+    Person(u64),
+    Catalog,
+    Election,
+    Board,
+}
+
+fn grade_of(s: f64) -> &'static str {
+    crate::world::school_letter(s as f32)
+}
+
 #[derive(PartialEq)]
 enum Mode {
     Normal,
@@ -33,11 +57,12 @@ enum View {
     Politics,
     Stocks,
     Transit,
+    Wealth,
 }
 
-const VIEWS: [(View, &str); 11] = [
-    (View::Town, "Town"),
-    (View::Beings, "Beings"),
+const VIEWS: [(View, &str); 12] = [
+    (View::Town, "Map"),
+    (View::Beings, "People"),
     (View::Love, "Love"),
     (View::Civic, "Town Hall"),
     (View::Economy, "Economy"),
@@ -47,15 +72,16 @@ const VIEWS: [(View, &str); 11] = [
     (View::Politics, "Politics"),
     (View::Stocks, "Stocks"),
     (View::Transit, "Transit"),
+    (View::Wealth, "Wealth"),
 ];
 
 const LOVE_KINDS: &[&str] = &["love", "kiss", "first_night", "one_night_stand", "declined", "waited", "baby_plans", "pregnancy", "birth", "unwed_parents", "wedding", "engagement", "proposal_declined", "breakup", "divorce", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "custody", "custody_change", "custody_ended", "support_missed", "weekend_visit", "heartbreak", "affair", "affair_ended", "cheating_discovered", "forgiven", "drunk_flirt", "anniversary", "anniversary_forgotten", "party_kiss", "cared_for", "miscarriage", "craving", "morning_sickness", "maternity_leave", "flirt"];
-const CIVIC_KINDS: &[&str] = &["court_opened", "judge_appointed", "judge_retired", "case_filed", "lawyer_hired", "settled", "verdict", "jailed", "released", "lease_signed", "evicted", "business_sold", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "term_limit", "alliance", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "for_sale", "acquisition", "hired", "festival", "talent_show", "revenge", "let_go", "theft", "theft_caught", "police_founded", "police_hired", "police_cut", "police_dismissed", "police_solved", "police_patrol", "fight_stopped", "pub_arrest", "cold_case", "biz_hired", "biz_invest", "annex_leased", "annex_closed", "mill_reopened", "mill_hired", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "exchange_opened", "price_change", "business_closed", "rehab_admitted", "garnish_done", "rehab_completed", "rehab_left", "relapse", "sober_year", "university_opened", "enrolled", "graduated", "dropped_out", "school_graduated", "good_deed", "donation", "helped", "comfort", "sympathy"];
-const POL_KINDS: &[&str] = &["budget_report", "town_loan", "town_loan_repaid", "town_loan_missed", "town_loan_refused", "budget_warning", "budget_easing", "budget_recovered", "budget_cut", "parties_formed", "party_joined", "party_switch", "party_defection", "council_elected", "law_passed", "law_repealed", "motion_failed", "veto", "veto_overridden", "no_confidence", "no_confidence_failed", "party_rebellion", "acting_mayor", "protest", "protest_scuffle", "petition", "petition_failed", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone"];
-const STOCK_KINDS: &[&str] = &["ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "dividend"];
+const CIVIC_KINDS: &[&str] = &["court_opened", "judge_appointed", "judge_retired", "case_filed", "lawyer_hired", "settled", "verdict", "jailed", "released", "lease_signed", "evicted", "business_sold", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "term_limit", "alliance", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "for_sale", "acquisition", "takeover", "hired", "festival", "talent_show", "revenge", "let_go", "theft", "theft_caught", "police_founded", "police_hired", "police_cut", "police_dismissed", "police_solved", "police_patrol", "fight_stopped", "pub_arrest", "cold_case", "biz_hired", "biz_invest", "annex_leased", "annex_closed", "mill_reopened", "mill_hired", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "exchange_opened", "price_change", "business_closed", "rehab_admitted", "garnish_done", "rehab_completed", "rehab_left", "relapse", "sober_year", "university_opened", "tech_lab_opened", "tech_hired", "teacher_hired", "school_report", "enrolled", "graduated", "dropped_out", "school_graduated", "good_deed", "donation", "helped", "comfort", "sympathy"];
+const POL_KINDS: &[&str] = &["budget_report", "town_loan", "town_loan_repaid", "town_loan_missed", "town_loan_refused", "budget_warning", "budget_easing", "budget_recovered", "budget_cut", "parties_formed", "party_joined", "party_switch", "party_defection", "council_elected", "law_passed", "law_repealed", "motion_failed", "veto", "veto_overridden", "no_confidence", "no_confidence_failed", "party_rebellion", "acting_mayor", "protest", "protest_scuffle", "petition", "petition_failed", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "campaign_donation", "campaign_ad", "campaign_scandal", "bought_mayor"];
+const STOCK_KINDS: &[&str] = &["takeover", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "dividend"];
 const TRANSIT_KINDS: &[&str] = &["road_built", "road_widened", "road_repaved", "potholes", "traffic_jam", "bus_launched", "bus_added", "bus_crowded", "metro_approved", "metro_progress", "metro_stalled", "metro_opened", "mill_reopened", "mill_hired", "mill_report", "annex_leased", "annex_closed"];
 const BANK_KINDS: &[&str] = &["bank_opened", "bank_account", "loan_approved", "loan_rejected", "loan_repaid", "loan_overdue", "loan_default"];
-const ECON_KINDS: &[&str] = &["business_founded", "business_closed", "product_created", "product_launched", "contract", "advert", "restaurant_opened", "dined", "job_change", "job_offer", "job_rejected", "promotion", "mind_growth", "ascension", "acquisition", "hired", "for_sale", "business_for_sale", "business_sold", "business_unsold", "lease_signed", "lease_renewed", "lease_ended", "evicted", "rent_missed", "gig", "windfall", "dividend", "royalty"];
+const ECON_KINDS: &[&str] = &["car_bought", "fleet_bought", "car_exports", "car_yard_full", "tycoon_arrived", "young_newcomer", "young_grant", "venture_revived", "land_opened", "land_granted", "land_short", "hire_policy", "venture_renamed", "investor_arrived", "investor_stake", "staff_bonus", "staff_perk", "stake_petition", "stake_approved", "stake_refused", "growth_royalty", "whisper_refused", "venture_abandoned", "idea_considered", "idea_accepted", "idea_declined", "land_bought", "venture_progress", "venture_stalled", "venture_opened", "venture_hired", "tenants_moved_in", "newcomer", "business_founded", "business_closed", "product_created", "product_launched", "contract", "advert", "restaurant_opened", "dined", "job_change", "job_offer", "job_rejected", "promotion", "mind_growth", "ascension", "acquisition", "hired", "for_sale", "business_for_sale", "business_sold", "business_unsold", "lease_signed", "lease_renewed", "lease_ended", "evicted", "rent_missed", "gig", "windfall", "dividend", "royalty"];
 const CAL_KINDS: &[&str] = &["festival", "talent_show", "day_out", "match", "birthday", "anniversary", "party", "gig", "pub", "midlife_start", "midlife", "midlife_over", "mood_swing", "period", "period_late", "negative_test", "diagnosis", "taught"];
 
 #[derive(PartialEq, Clone, Copy)]
@@ -98,6 +124,11 @@ struct App {
     view_events: Vec<Value>,
     bank: Value,
     market: Value,
+    wealth: Value,
+    wealth_sel: usize,
+    wealth_sort: u8,
+    page_scroll: u16,
+    growth: Value,
     transit: Value,
     focus: Focus,
     sel_place: u64,
@@ -105,6 +136,26 @@ struct App {
     tile_rects: Vec<(Rect, u64)>,
     place_agent_rects: Vec<(Rect, u64)>,
     beings_area: Rect,
+    stack: Vec<Screen>,
+    inside: Value,
+    election: Value,
+    inside_sel: usize,
+    inside_tab: usize,
+    inside_focus: u8,
+    panel_sel: usize,
+    panel_ids: Vec<u64>,
+    panel_scroll: usize,
+    map_scroll: u16,
+    map_tiles: Vec<map::MapTile>,
+    cat_sel: usize,
+    cat_filter: String,
+    cat_typing: bool,
+    cat_sort: usize,
+    started: Instant,
+    walkers: Vec<map::Walker>,
+    last_place: std::collections::HashMap<u64, String>,
+    last_area: Rect,
+    map_overlay: usize,
 }
 
 pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()> {
@@ -134,22 +185,82 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
         view_events: vec![],
         bank: Value::Null,
         market: Value::Null,
+        wealth: Value::Null,
+        wealth_sel: 0,
+        wealth_sort: 0,
+        page_scroll: 0,
+        growth: Value::Null,
         transit: Value::Null,
         focus: Focus::Place,
         sel_place: 0,
         tile_rects: vec![],
         place_agent_rects: vec![],
         beings_area: Rect::default(),
+        stack: vec![Screen::Map],
+        inside: Value::Null,
+        election: Value::Null,
+        inside_sel: 0,
+        inside_tab: 0,
+        inside_focus: 0,
+        panel_sel: 0,
+        panel_ids: vec![],
+        panel_scroll: 0,
+        map_scroll: 0,
+        map_tiles: vec![],
+        cat_sel: 0,
+        cat_filter: String::new(),
+        cat_typing: false,
+        cat_sort: 0,
+        started: Instant::now(),
+        walkers: vec![],
+        last_place: std::collections::HashMap::new(),
+        last_area: Rect::default(),
+        map_overlay: 0,
     };
     if let Some((wd, ht, keys)) = snapshot {
         // Headless render for debugging: optional keys then print one frame.
         app.refresh();
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(wd, ht))?;
         t.draw(|f| app.draw(f))?;
+        if let Some(id) = std::env::var("EDEN_SNAP_PLACE").ok().and_then(|s| s.parse().ok()) {
+            app.sel_place = id;
+            app.enter_place(id);
+            app.refresh();
+        }
         for ch in keys.chars() {
-            let code = match ch { '>' => KeyCode::Right, '<' => KeyCode::Left, 'E' => KeyCode::Enter, c => KeyCode::Char(c) };
+            if ch == '~' {
+                std::thread::sleep(Duration::from_millis(1500));
+                app.refresh();
+                t.draw(|f| app.draw(f))?;
+                continue;
+            }
+            let code = match ch { '}' => KeyCode::PageDown, '{' => KeyCode::PageUp, '>' => KeyCode::Right, '<' => KeyCode::Left, 'E' => KeyCode::Enter, 'X' => KeyCode::Esc, 'D' => KeyCode::Down, 'U' => KeyCode::Up, 'T' => KeyCode::Tab, c => KeyCode::Char(c) };
             app.key(code);
             app.refresh();
+            t.draw(|f| app.draw(f))?;
+        }
+        if std::env::var("EDEN_SNAP_TIME").is_ok() {
+            let t0 = Instant::now();
+            let reps: usize = std::env::var("EDEN_SNAP_TIME").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+            for _ in 0..reps {
+                t.draw(|f| app.draw(f))?;
+            }
+            let t1 = Instant::now();
+            let mut fetch_ms = 0.0;
+            let mut apply_ms = 0.0;
+            for _ in 0..5 {
+                let a = Instant::now();
+                let fx = fetch(&app.c, &app.params(true));
+                fetch_ms += a.elapsed().as_secs_f64() * 200.0;
+                let b = Instant::now();
+                app.apply(fx);
+                apply_ms += b.elapsed().as_secs_f64() * 200.0;
+            }
+            eprintln!("fetch {fetch_ms:.1} ms · apply {apply_ms:.1} ms");
+            eprintln!("draw {:.1} ms/frame · refresh {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0 / reps as f64, t1.elapsed().as_secs_f64() * 200.0);
+        }
+        if std::env::var("EDEN_SNAP_CLEAN").is_ok() {
+            t.clear()?;
             t.draw(|f| app.draw(f))?;
         }
         let buf = t.backend().buffer().clone();
@@ -186,6 +297,7 @@ impl App {
         });
         let mut last = Instant::now() - Duration::from_secs(5);
         let mut last_slow = Instant::now() - Duration::from_secs(60);
+        let mut last_draw = Instant::now();
         let mut in_flight = false;
         let mut dirty = true;
         loop {
@@ -203,17 +315,34 @@ impl App {
                 in_flight = true;
                 last = Instant::now();
             }
-            if dirty {
+            if !dirty && matches!(self.screen(), Screen::Map | Screen::Inside(_)) && last_draw.elapsed() > Duration::from_millis(120) {
+                dirty = true;
+            }
+            // At most ~30 frames a second, however many events arrive.
+            if dirty && last_draw.elapsed() >= Duration::from_millis(33) {
                 term.draw(|f| self.draw(f))?;
                 dirty = false;
+                last_draw = Instant::now();
             }
-            if event::poll(Duration::from_millis(50))? {
-                dirty = true;
+            if event::poll(Duration::from_millis(if dirty { 10 } else { 50 }))? {
                 let ev = event::read()?;
+                // Plain mouse movement changes nothing on screen: don't redraw for it.
+                if let Event::Mouse(m) = &ev {
+                    if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
+                        continue;
+                    }
+                }
+                dirty = true;
                 if let Event::Mouse(m) = &ev {
                     if m.kind == MouseEventKind::Down(MouseButton::Left) {
                         self.click(m.column, m.row);
                         last = Instant::now() - Duration::from_secs(5);
+                    }
+                    if m.kind == MouseEventKind::ScrollDown {
+                        self.wheel(true);
+                    }
+                    if m.kind == MouseEventKind::ScrollUp {
+                        self.wheel(false);
                     }
                     continue;
                 }
@@ -237,7 +366,7 @@ impl App {
     }
 
     fn params(&self, slow: bool) -> Params {
-        Params { show_dead: self.show_dead, last_event: self.last_event, last_talk: self.last_talk, view: self.view, selected: self.selected_id(), slow }
+        Params { show_dead: self.show_dead, last_event: self.last_event, last_talk: self.last_talk, view: self.view, selected: self.selected_id(), slow, screen: self.screen() }
     }
 
     /// Synchronous refresh (headless snapshots only).
@@ -260,6 +389,7 @@ impl App {
         }
         if let Some(a) = f.agents {
             self.agents = a["agents"].as_array().cloned().unwrap_or_default();
+            self.track_moves();
         }
         if let Some(e) = f.events {
             for ev in e["events"].as_array().cloned().unwrap_or_default() {
@@ -301,13 +431,27 @@ impl App {
             self.families = r["families"].as_array().cloned().unwrap_or_default();
         }
         // View-specific data only if the user is still on that view.
-        if f.view == Some(self.view) {
+        if let Some((id, v)) = f.inside {
+            if self.screen() == Screen::Inside(id) {
+                self.inside = v;
+            }
+        }
+        if let Some(e) = f.election {
+            self.election = e;
+        }
+        if f.view == Some(self.view) && f.screen == Some(self.screen()) {
             if let Some(r) = f.view_events {
                 self.view_events = r["events"].as_array().cloned().unwrap_or_default();
             }
         }
         if let Some(r) = f.market {
             self.market = r;
+        }
+        if let Some(r) = f.wealth {
+            self.wealth = r;
+        }
+        if let Some(r) = f.growth {
+            self.growth = r;
         }
         if let Some(r) = f.transit {
             self.transit = r;
@@ -345,14 +489,55 @@ impl App {
             return;
         }
         let hit = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+        match self.screen() {
+            Screen::Map => {
+                if let Some((_, id)) = self.tile_rects.iter().find(|(r, _)| hit(r)) {
+                    let id = *id;
+                    if id == self.sel_place {
+                        self.enter_place(id);
+                    } else {
+                        self.sel_place = id;
+                    }
+                }
+                return;
+            }
+            Screen::Inside(_) => {
+                if let Some((_, id)) = self.place_agent_rects.iter().find(|(r, _)| hit(r)) {
+                    let id = *id;
+                    let people = self.room_people();
+                    if let Some(i) = people.iter().position(|a| a["id"].as_u64() == Some(id)) {
+                        if self.inside_sel == i && self.inside_focus == 0 {
+                            self.open_person(id);
+                        } else {
+                            self.inside_sel = i;
+                            self.inside_focus = 0;
+                            self.select_agent(id);
+                        }
+                    }
+                }
+                return;
+            }
+            Screen::Catalog => {
+                if let Some((_, id)) = self.place_agent_rects.iter().find(|(r, _)| hit(r)) {
+                    let id = *id;
+                    let list = self.catalog_list();
+                    if let Some(i) = list.iter().position(|k| self.agents[*k]["id"].as_u64() == Some(id)) {
+                        if i == self.cat_sel {
+                            self.open_person(id);
+                        } else {
+                            self.cat_sel = i;
+                            self.select_agent(id);
+                        }
+                    }
+                }
+                return;
+            }
+            Screen::Board => {}
+            _ => return,
+        }
         if let Some((_, id)) = self.place_agent_rects.iter().find(|(r, _)| hit(r)) {
             let id = *id;
             self.select_agent(id);
-            return;
-        }
-        if let Some((_, id)) = self.tile_rects.iter().find(|(r, _)| hit(r)) {
-            self.sel_place = *id;
-            self.focus = Focus::Place;
             return;
         }
         let b = self.beings_area;
@@ -363,17 +548,6 @@ impl App {
                 self.focus = Focus::Agent;
             }
         }
-    }
-
-    fn move_place(&mut self, delta: i64) {
-        let n = self.places.len() as i64;
-        if n == 0 {
-            return;
-        }
-        let i = self.places.iter().position(|p| p["id"].as_u64() == Some(self.sel_place)).unwrap_or(0) as i64;
-        let j = (i + delta).rem_euclid(n) as usize;
-        self.sel_place = self.places[j]["id"].as_u64().unwrap_or(0);
-        self.focus = Focus::Place;
     }
 
     fn act(&mut self, path: &str, body: Value, ok_msg: &str) {
@@ -422,61 +596,66 @@ impl App {
             }
             Mode::Normal => {}
         }
+        if self.cat_typing {
+            match code {
+                KeyCode::Esc | KeyCode::Enter => self.cat_typing = false,
+                KeyCode::Backspace => {
+                    self.cat_filter.pop();
+                }
+                KeyCode::Char(c) => {
+                    self.cat_filter.push(c);
+                    self.cat_sel = 0;
+                }
+                _ => {}
+            }
+            return false;
+        }
+        if self.screen_key(code) {
+            return false;
+        }
+        if self.screen() == Screen::Board && self.view == View::Wealth && self.wealth_key(code) {
+            return false;
+        }
+        match code {
+            KeyCode::PageDown => {
+                self.page_scroll = self.page_scroll.saturating_add(15);
+                return false;
+            }
+            KeyCode::PageUp => {
+                self.page_scroll = self.page_scroll.saturating_sub(15);
+                return false;
+            }
+            KeyCode::Home => {
+                self.page_scroll = 0;
+                return false;
+            }
+            _ => {}
+        }
         let n = self.agents.len();
         match code {
-            KeyCode::Char('q') | KeyCode::Esc => return true,
+            KeyCode::Char('q') => return true,
+            KeyCode::Esc | KeyCode::Backspace => self.back(),
+            KeyCode::Char('1') => self.goto(Screen::Map),
+            KeyCode::Char('2') | KeyCode::Char('c') => self.goto(Screen::Catalog),
+            KeyCode::Char('e') => self.goto(Screen::Election),
+            KeyCode::Char(c @ '3'..='9') => self.board(VIEWS[(c as u8 - b'1') as usize].0),
+            KeyCode::Char('0') => self.board(View::Stocks),
+            KeyCode::Char('t') => self.board(View::Transit),
+            KeyCode::Char('$') => self.board(View::Wealth),
             KeyCode::Char('v') => {
-                let i = VIEWS.iter().position(|v| v.0 == self.view).unwrap_or(0);
-                self.view = VIEWS[(i + 1) % VIEWS.len()].0;
-                self.focus = if self.view == View::Town { Focus::Place } else { Focus::Agent };
+                let i = VIEWS.iter().position(|v| v.0 == self.view).unwrap_or(1).max(1);
+                let next = if i + 1 >= VIEWS.len() { 2 } else { i + 1 }.max(2);
+                self.board(VIEWS[next].0);
             }
-            KeyCode::Char(c @ '1'..='9') => {
-                self.view = VIEWS[(c as u8 - b'1') as usize].0;
-                self.focus = if self.view == View::Town { Focus::Place } else { Focus::Agent };
-            }
-            KeyCode::Char('t') => {
-                self.view = View::Transit;
-                self.focus = Focus::Agent;
-            }
-            KeyCode::Char('0') => {
-                self.view = View::Stocks;
-                self.focus = Focus::Agent;
-            }
-            KeyCode::Char('S') if self.view == View::Town || self.view == View::Civic => {
-                let id = self.sel_place;
-                let name = self.places.iter().find(|p| p["id"].as_u64() == Some(id)).and_then(|p| p["name"].as_str()).unwrap_or("").to_string();
-                let msg = match self.c.post(&format!("/sell/{id}"), json!({})) {
-                    Ok(r) if r["ok"].as_bool() == Some(true) => format!("🏷  {name}: {}", r["result"].as_str().unwrap_or("")),
-                    Ok(r) => format!("✗ {}", r["error"].as_str().unwrap_or("failed")),
-                    Err(e) => format!("✗ {e}"),
-                };
-                self.flash = Some((msg, Instant::now()));
-            }
-            KeyCode::Right | KeyCode::Char('l') if self.view == View::Town => self.move_place(1),
-            KeyCode::Left | KeyCode::Char('h') if self.view == View::Town => self.move_place(-1),
-            KeyCode::Down | KeyCode::Char('j') if self.view == View::Town && self.focus == Focus::Place => {
-                let cols = self.tile_cols();
-                self.move_place(cols)
-            }
-            KeyCode::Up | KeyCode::Char('k') if self.view == View::Town && self.focus == Focus::Place => {
-                let cols = self.tile_cols();
-                self.move_place(-cols)
-            }
-            KeyCode::Enter if self.view == View::Town && self.focus == Focus::Place => {
-                let first = self.places.iter().find(|p| p["id"].as_u64() == Some(self.sel_place)).and_then(|p| p["here"].as_array()?.first()?["id"].as_u64());
-                if let Some(id) = first {
-                    self.select_agent(id);
-                }
-            }
-            KeyCode::Down | KeyCode::Char('j') if n > 0 => {
+            KeyCode::Char('S') if self.view == View::Civic => self.sell_selected(),
+            KeyCode::Down | KeyCode::Char('j') if n > 0 && self.screen() == Screen::Board => {
                 self.table.select(Some((self.table.selected().unwrap_or(0) + 1) % n));
                 self.focus = Focus::Agent;
             }
-            KeyCode::Up | KeyCode::Char('k') if n > 0 => {
+            KeyCode::Up | KeyCode::Char('k') if n > 0 && self.screen() == Screen::Board => {
                 self.table.select(Some((self.table.selected().unwrap_or(0) + n - 1) % n));
                 self.focus = Focus::Agent;
             }
-            KeyCode::Backspace if self.focus == Focus::Agent && self.view == View::Town => self.focus = Focus::Place,
             KeyCode::Char('s') => self.act("/spawn", json!({}), "✨ A new soul is born (fate chose its mind)."),
             KeyCode::Char('m') => self.act("/spawn", json!({"gender": "male"}), "✨ A man is created."),
             KeyCode::Char('f') => self.act("/spawn", json!({"gender": "female"}), "✨ A woman is created."),
@@ -510,7 +689,279 @@ impl App {
         false
     }
 
+    /// Keys that mean something on the current screen. True if handled.
+    fn screen_key(&mut self, code: KeyCode) -> bool {
+        match self.screen() {
+            Screen::Map => match code {
+                KeyCode::Right | KeyCode::Char('l') => self.map_move(1, 0),
+                KeyCode::Left | KeyCode::Char('h') => self.map_move(-1, 0),
+                KeyCode::Down | KeyCode::Char('j') => self.map_move(0, 1),
+                KeyCode::Up | KeyCode::Char('k') => self.map_move(0, -1),
+                KeyCode::Enter => self.enter_place(self.sel_place),
+                KeyCode::Char('S') => self.sell_selected(),
+                KeyCode::Char('v') => self.map_overlay += 1,
+                _ => return false,
+            },
+            Screen::Inside(_) => {
+                let people = self.room_people();
+                match code {
+                    KeyCode::Tab => {
+                        self.inside_tab += 1;
+                        self.panel_sel = 0;
+                        self.panel_scroll = 0;
+                        self.inside_focus = 1;
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => self.inside_focus = 0,
+                    KeyCode::Right | KeyCode::Char('l') => self.inside_focus = 1,
+                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Up | KeyCode::Char('k') => {
+                        let down = matches!(code, KeyCode::Down | KeyCode::Char('j'));
+                        if self.inside_focus == 0 {
+                            if !people.is_empty() {
+                                self.inside_sel = if down { (self.inside_sel + 1).min(people.len() - 1) } else { self.inside_sel.saturating_sub(1) };
+                                if let Some(id) = people[self.inside_sel]["id"].as_u64() {
+                                    self.select_agent(id);
+                                }
+                            }
+                        } else if !self.panel_ids.is_empty() {
+                            self.panel_sel = if down { (self.panel_sel + 1).min(self.panel_ids.len() - 1) } else { self.panel_sel.saturating_sub(1) };
+                            // Keep the selected row of long panels in view.
+                            self.panel_scroll = self.panel_sel.saturating_sub(8);
+                        } else {
+                            self.panel_scroll = if down { self.panel_scroll + 1 } else { self.panel_scroll.saturating_sub(1) };
+                        }
+                    }
+                    KeyCode::PageDown => self.panel_scroll += 10,
+                    KeyCode::PageUp => self.panel_scroll = self.panel_scroll.saturating_sub(10),
+                    KeyCode::Enter => {
+                        let id = if self.inside_focus == 0 { people.get(self.inside_sel).and_then(|a| a["id"].as_u64()) } else { self.panel_ids.get(self.panel_sel).copied() };
+                        if let Some(id) = id {
+                            self.open_person(id);
+                        }
+                    }
+                    KeyCode::Char('H') if self.inside["role"] == "school" => {
+                        let msg = match self.c.post("/school/hire", json!({})) {
+                            Ok(r) if r["ok"].as_bool() == Some(true) => format!("👩‍🏫 {}", r["result"].as_str().unwrap_or("")),
+                            Ok(r) => format!("✗ {}", r["error"].as_str().unwrap_or("failed")),
+                            Err(e) => format!("✗ {e}"),
+                        };
+                        self.flash = Some((msg, Instant::now()));
+                    }
+                    KeyCode::Char('S') => self.sell_selected(),
+                    _ => return false,
+                }
+            }
+            Screen::Catalog => {
+                let list = self.catalog_list();
+                let cols = self.catalog_cols();
+                let mv = |i: usize, d: i64| -> usize { (i as i64 + d).clamp(0, list.len().saturating_sub(1) as i64) as usize };
+                match code {
+                    KeyCode::Char('/') => self.cat_typing = true,
+                    KeyCode::Char('o') => self.cat_sort += 1,
+                    KeyCode::Right | KeyCode::Char('l') => self.cat_sel = mv(self.cat_sel, 1),
+                    KeyCode::Left | KeyCode::Char('h') => self.cat_sel = mv(self.cat_sel, -1),
+                    KeyCode::Down | KeyCode::Char('j') => self.cat_sel = mv(self.cat_sel, cols as i64),
+                    KeyCode::Up | KeyCode::Char('k') => self.cat_sel = mv(self.cat_sel, -(cols as i64)),
+                    KeyCode::Enter => {
+                        if let Some(id) = list.get(self.cat_sel).and_then(|i| self.agents[*i]["id"].as_u64()) {
+                            self.open_person(id);
+                        }
+                        return true;
+                    }
+                    KeyCode::Esc if !self.cat_filter.is_empty() => self.cat_filter.clear(),
+                    _ => return false,
+                }
+                if let Some(id) = list.get(self.cat_sel).and_then(|i| self.agents[*i]["id"].as_u64()) {
+                    self.select_agent(id);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn screen(&self) -> Screen {
+        *self.stack.last().unwrap_or(&Screen::Map)
+    }
+
+    /// Mouse wheel: scroll whatever is on screen.
+    fn wheel(&mut self, down: bool) {
+        match self.screen() {
+            Screen::Inside(_) => self.panel_scroll = if down { self.panel_scroll + 3 } else { self.panel_scroll.saturating_sub(3) },
+            Screen::Map => self.map_scroll = if down { self.map_scroll.saturating_add(2) } else { self.map_scroll.saturating_sub(2) },
+            Screen::Board if self.view == View::Wealth => {
+                let n = self.wealth["people"].as_array().map(|a| a.len()).unwrap_or(0);
+                self.wealth_sel = if down { (self.wealth_sel + 3).min(n.saturating_sub(1)) } else { self.wealth_sel.saturating_sub(3) };
+            }
+            _ => self.page_scroll = if down { self.page_scroll.saturating_add(3) } else { self.page_scroll.saturating_sub(3) },
+        }
+    }
+
+    /// How far down to scroll a panel of `n` lines.
+    fn sc(&self, n: usize) -> u16 {
+        self.page_scroll.min(n.saturating_sub(1) as u16)
+    }
+
+    fn goto(&mut self, s: Screen) {
+        self.page_scroll = 0;
+        self.stack = vec![Screen::Map];
+        if s != Screen::Map {
+            self.stack.push(s);
+        }
+        if s != Screen::Board {
+            self.view = View::Town;
+        }
+    }
+
+    fn board(&mut self, v: View) {
+        self.page_scroll = 0;
+        self.view = v;
+        self.goto(Screen::Board);
+        self.view = v;
+        self.focus = Focus::Agent;
+    }
+
+    fn back(&mut self) {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+        }
+    }
+
+    fn open_person(&mut self, id: u64) {
+        self.select_agent(id);
+        self.page_scroll = 0;
+        if !matches!(self.screen(), Screen::Person(_)) {
+            self.stack.push(Screen::Person(id));
+        } else {
+            *self.stack.last_mut().unwrap() = Screen::Person(id);
+        }
+    }
+
+    fn enter_place(&mut self, id: u64) {
+        self.sel_place = id;
+        self.inside = Value::Null;
+        self.inside_sel = 0;
+        self.inside_tab = 0;
+        self.inside_focus = 0;
+        self.panel_sel = 0;
+        self.panel_scroll = 0;
+        self.stack.retain(|s| *s == Screen::Map);
+        self.stack.push(Screen::Inside(id));
+    }
+
+    fn sell_selected(&mut self) {
+        let id = self.sel_place;
+        let name = self.places.iter().find(|p| p["id"].as_u64() == Some(id)).and_then(|p| p["name"].as_str()).unwrap_or("").to_string();
+        let msg = match self.c.post(&format!("/sell/{id}"), json!({})) {
+            Ok(r) if r["ok"].as_bool() == Some(true) => format!("🏷  {name}: {}", r["result"].as_str().unwrap_or("")),
+            Ok(r) => format!("✗ {}", r["error"].as_str().unwrap_or("failed")),
+            Err(e) => format!("✗ {e}"),
+        };
+        self.flash = Some((msg, Instant::now()));
+    }
+
     fn draw(&mut self, f: &mut Frame) {
+        self.last_area = f.area();
+        let scr = self.screen();
+        if scr == Screen::Board {
+            return self.draw_board(f);
+        }
+        let outer = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(5), Constraint::Length(1)]).split(f.area());
+        self.draw_topbar(f, outer[0]);
+        self.draw_crumbs(f, outer[1]);
+        self.tile_rects.clear();
+        self.place_agent_rects.clear();
+        match scr {
+            Screen::Map => self.draw_map(f, outer[2]),
+            Screen::Inside(_) => self.draw_inside(f, outer[2]),
+            Screen::Catalog => self.draw_catalog(f, outer[2]),
+            Screen::Person(id) => self.draw_person(f, outer[2], id),
+            _ => self.draw_election(f, outer[2]),
+        }
+        self.draw_hint(f, outer[3]);
+        self.draw_modal(f);
+    }
+
+    fn draw_topbar(&self, f: &mut Frame, r: Rect) {
+        if let Some(e) = &self.error {
+            return f.render_widget(Paragraph::new(Span::styled(format!(" ✗ {e}"), Style::new().red())), r);
+        }
+        let s = &self.status;
+        let c = &self.civic;
+        let year = s["year"].as_f64().unwrap_or(0.0);
+        let hour = (year * 365.0 * 24.0) % 24.0;
+        let wet = s["rainy"].as_bool() == Some(true);
+        let season = s["season"].as_str().unwrap_or("");
+        let sky = match (wet, season, (6.5..20.0).contains(&hour)) {
+            (true, "winter", _) => "❄ snow",
+            (true, _, _) => "🌧 rain",
+            (false, _, true) => "☀ clear",
+            _ => "🌙 night",
+        };
+        let sky = format!("{sky} · {season}");
+        let paused = s["paused"].as_bool() == Some(true);
+        let fest = s["next_festival"]["name"].as_str().map(|n| format!("  🎉 {n} in {:.0}d", ((s["next_festival"]["year"].as_f64().unwrap_or(0.0) - year) * 365.0).max(0.0))).unwrap_or_default();
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(" EDEN ", Style::new().bold().black().on_yellow()),
+                Span::raw(format!(" y{year:.2} {} {:02}:{:02} {sky} ", s["weekday"].as_str().unwrap_or(""), hour as u32, ((hour.fract()) * 60.0) as u32)),
+                if paused { Span::styled("ASLEEP ", Style::new().blue().bold()) } else { Span::styled("LIVING ", Style::new().green().bold()) },
+                Span::raw(format!("· 👥 {} souls · ", s["population"]["alive"])),
+                Span::styled(format!("🏛 {} ({:.0}%) ", c["mayor"].as_str().unwrap_or("no mayor"), c["approval"].as_f64().unwrap_or(0.0) * 100.0), Style::new().light_yellow()),
+                Span::styled(format!("· 💰 {} ", inside::money(s["treasury"].as_f64().unwrap_or(0.0))), Style::new().light_green()),
+                Span::styled(fest, Style::new().fg(Color::Rgb(255, 170, 200))),
+                Span::styled(format!("  · 🧠 {}/{} calls/h", s["llm"]["calls_last_hour"], s["llm"]["per_hour_cap"]), Style::new().dark_gray()),
+            ])),
+            r,
+        );
+    }
+
+    fn draw_crumbs(&self, f: &mut Frame, r: Rect) {
+        let scr = self.screen();
+        let tab = |k: &str, n: &str, on: bool| Span::styled(format!(" {k} {n} "), if on { Style::new().black().on_yellow().bold() } else { Style::new().gray() });
+        let mut sp = vec![
+            tab("1", "🗺 Map", matches!(scr, Screen::Map | Screen::Inside(_))),
+            tab("2", "👥 People", matches!(scr, Screen::Catalog | Screen::Person(_))),
+            tab("e", "🗳 Election", scr == Screen::Election),
+            Span::styled("  boards: 3-9 0 t", Style::new().dark_gray()),
+            Span::raw("   "),
+        ];
+        let mut path: Vec<String> = Vec::new();
+        for s in &self.stack {
+            match s {
+                Screen::Inside(id) => path.push(self.places.iter().find(|p| p["id"].as_u64() == Some(*id)).and_then(|p| p["name"].as_str()).unwrap_or("building").to_string()),
+                Screen::Person(id) => path.push(self.agents.iter().find(|a| a["id"].as_u64() == Some(*id)).and_then(|a| a["name"].as_str()).unwrap_or("someone").to_string()),
+                _ => {}
+            }
+        }
+        if !path.is_empty() {
+            sp.push(Span::styled(format!("📍 Eden › {}", path.join(" › ")), Style::new().fg(Color::LightCyan).bold()));
+        }
+        f.render_widget(Paragraph::new(Line::from(sp)), r);
+    }
+
+    fn draw_hint(&self, f: &mut Frame, r: Rect) {
+        if let Some((m, t)) = &self.flash {
+            if t.elapsed() < Duration::from_secs(5) {
+                return f.render_widget(Paragraph::new(Line::from(m.clone()).yellow()), r);
+            }
+        }
+        let help = match self.screen() {
+            Screen::Map => " ←→↑↓/click move · Enter go inside · S sell · c people · e election · s/m/f spawn · p pause · ? help · q quit",
+            Screen::Inside(_) => {
+                if self.inside["role"] == "school" {
+                    " ↑↓ select · ←→ room/panel · Tab section · Enter open person · H hire a teacher · Esc leave · q quit"
+                } else {
+                    " ↑↓ select · ←→ room/panel · Tab section · Enter open person · PgUp/PgDn scroll · S sell · w whisper · b bless · Esc leave"
+                }
+            }
+            Screen::Catalog => " ←→↑↓ move · Enter open · / search · o sort · d dead · w whisper · b bless · Esc back",
+            Screen::Person(_) => " w whisper · b bless · x smite · Esc back · q quit",
+            _ => " Esc back · 1 map · 2 people · q quit",
+        };
+        f.render_widget(Paragraph::new(Line::from(help).dark_gray()), r);
+    }
+
+    fn draw_board(&mut self, f: &mut Frame) {
         let outer = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(4), Constraint::Length(1), Constraint::Min(10), Constraint::Length(1)])
@@ -521,29 +972,11 @@ impl App {
         self.tile_rects.clear();
         self.place_agent_rects.clear();
         if !matches!(self.view, View::Town | View::Beings) {
-            let cols = Layout::default()
-                .direction(Direction::Horizontal)
-                .constraints(if f.area().width >= 130 {
-                    [Constraint::Percentage(36), Constraint::Percentage(30), Constraint::Percentage(34)]
-                } else {
-                    [Constraint::Percentage(55), Constraint::Percentage(45), Constraint::Percentage(0)]
-                })
-                .split(outer[1]);
-            match self.view {
-                View::Love => self.draw_love(f, cols[0], cols[1]),
-                View::Civic => self.draw_civic(f, cols[0], cols[1]),
-                View::Economy => self.draw_economy(f, cols[0], cols[1]),
-                View::Family => self.draw_family(f, cols[0], cols[1]),
-                View::Bank => self.draw_bank(f, cols[0], cols[1]),
-                View::Stocks => self.draw_stocks(f, cols[0], cols[1]),
-                View::Transit => self.draw_transit(f, cols[0], cols[1]),
-                View::Politics => self.draw_politics(f, cols[0], cols[1]),
-                _ => self.draw_calendar(f, cols[0], cols[1]),
-            }
-            if cols[2].width > 0 {
-                self.draw_detail(f, cols[2]);
-            }
-            self.draw_footer(f, outer[2]);
+            let o = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(10), Constraint::Length(1)]).split(f.area());
+            self.draw_topbar(f, o[0]);
+            self.draw_tabs(f, o[1]);
+            self.draw_board_screen(f, o[2]);
+            self.draw_hint(f, o[3]);
             self.draw_modal(f);
             return;
         }
@@ -600,27 +1033,28 @@ impl App {
                 f.render_widget(Paragraph::new("Strike this being down? (y/N)").block(Block::bordered().border_style(Style::new().red())), r);
             }
             Mode::Help => {
-                let r = centered(f.area(), 64, 27);
+                let r = centered(f.area(), 78, 31);
                 f.render_widget(Clear, r);
-                let t = "click     open a place on the map / a being\n\
-                         ←→↑↓      move around the town map\n\
-                         Enter     enter place: open its first being\n\
-                         Bksp      back from being to place\n\
-                         1-9 / v   screens: Town · Beings · Love · Town Hall ·\n\
-                                   Economy · Family · Calendar · Bank · Politics · Stocks (0) · Transit (t)\n\
-                         ↑/↓       select a being (Soul panel on the right)\n\
-                         S         put the selected shop up for sale\n\
-                         s         create a being (random fate; opus is rare)\n\
-                         m / f     create a man / a woman\n\
-                         O         forge an Opus mind (divine override)\n\
-                         w         whisper to the selected being (uses tokens)\n\
-                         b         bless (heal, joy, +$500)\n\
-                         x         smite\n\
-                         p         pause / resume time (paused = asleep, 0 tokens)\n\
-                         d         show / hide the dead\n\
-                         Tab       feed: all / conversations / life events\n\
-                         q         close TUI (world keeps running)\n\n\
-                         Stop the world: `playground stop` or Ctrl-C the server.";
+                let t = "MAP (1)     arrows/click move between buildings · Enter / click again: go inside\n\
+                         INSIDE      you are invisible · ↑↓ people · ←→ room/panel · Tab panel section\n\
+                         \x20           Enter open person · PgUp/PgDn scroll · Esc leave the building\n\
+                         \x20           company: Books (profit & loss), People & pay, Shares\n\
+                         \x20           school: Teachers, Report cards, Nursery · H hire a teacher\n\
+                         \x20           Town Hall: the campaign, council and laws\n\
+                         PEOPLE (2/c) catalog with portraits · / search · o sort · Enter dossier\n\
+                         ELECTION (e) candidates, polls, campaign trail, past mayors\n\
+                         BOARDS      3 Love · 4 Town Hall · 5 Economy · 6 Family · 7 Calendar\n\
+                         \x20           8 Bank · 9 Politics · 0 Stocks · t Transit · $ Wealth\n\
+                         SCROLL      mouse wheel or PgUp/PgDn · Home back to the top\n\
+                         Esc         go back one screen   ·   q  close the TUI\n\n\
+                         S           sell the selected shop / company\n\
+                         s / m / f   create a being / a man / a woman · O forge an Opus mind\n\
+                         w           whisper to the selected being (uses tokens)\n\
+                         b / x       bless (heal, joy, +$500) / smite\n\
+                         p           pause / resume time (paused = asleep, 0 tokens)\n\
+                         d           show / hide the dead\n\n\
+                         The world keeps living when the TUI is closed.\n\
+                         Stop it with `playground stop` or Ctrl-C on the server.";
                 f.render_widget(Paragraph::new(t).block(Block::bordered().title(" God's controls ")), r);
             }
             Mode::Normal => {}
@@ -667,11 +1101,6 @@ impl App {
             return f.render_widget(Paragraph::new(vec![top, second, third]).block(Block::default().borders(Borders::BOTTOM)), r);
         };
         f.render_widget(Paragraph::new(line).block(Block::default().borders(Borders::BOTTOM)), r);
-    }
-
-    fn tile_cols(&self) -> i64 {
-        let Some(first) = self.tile_rects.first() else { return 4 };
-        self.tile_rects.iter().take_while(|(r, _)| r.y == first.0.y).count().max(1) as i64
     }
 
     fn draw_town(&mut self, f: &mut Frame, r: Rect) {
@@ -887,6 +1316,7 @@ impl App {
                 let tier = a["tier"].as_str().unwrap_or("");
                 let tc = match tier {
                     "opus" => Color::Yellow,
+                    "claude-fable-5-1" => Color::LightRed,
                     "sonnet" => Color::Magenta,
                     _ => Color::Cyan,
                 };
@@ -1163,14 +1593,17 @@ impl App {
         for e in d["events"].as_array().cloned().unwrap_or_default().iter().filter(|e| e["kind"] != "activity").take(12) {
             lines.push(Line::from(format!("  y{:.1} {}", e["world_year"].as_f64().unwrap_or(0.0), e["text"].as_str().unwrap_or(""))).dark_gray());
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Soul ")), r);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Soul ")), r);
     }
 
     fn draw_tabs(&self, f: &mut Frame, r: Rect) {
         let mut spans = vec![Span::raw(" ")];
         for (i, (v, name)) in VIEWS.iter().enumerate() {
             let st = if *v == self.view { Style::new().black().on_yellow().bold() } else { Style::new().gray() };
-            spans.push(Span::styled(format!(" {} {} ", i + 1, name), st));
+            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "t", "$"][i];
+            spans.push(Span::styled(format!(" {key} "), if *v == self.view { st } else { Style::new().fg(Color::Yellow) }));
+            spans.push(Span::styled(format!("{name} "), st));
             spans.push(Span::raw(" "));
         }
         f.render_widget(Paragraph::new(Line::from(spans)), r);
@@ -1240,7 +1673,8 @@ impl App {
             self.agents.iter().filter(|a| a["pregnant"].as_bool() == Some(true)).count())).gray());
         lines.push(Line::from(""));
         lines.push(Line::from("Consent always: both must say yes, sober.").dark_gray().italic());
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" ♥ Love & family life ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" ♥ Love & family life ")), left);
         self.kind_feed(f, right, LOVE_KINDS, " Love stories ");
     }
 
@@ -1303,7 +1737,8 @@ impl App {
                 Span::styled(sale, Style::new().light_red().bold()),
             ]));
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Town Hall ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Town Hall ")), left);
         self.kind_feed(f, right, CIVIC_KINDS, " Civic life · elections · sales · kindness & grudges ");
     }
 
@@ -1350,7 +1785,8 @@ impl App {
         for a in sat.iter().take(6) {
             lines.push(Line::from(format!("   {} {:<18} {}", bar(a["satisfaction"].as_f64().unwrap_or(0.0)), a["name"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""))).gray());
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Economy ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Economy ")), left);
         self.kind_feed(f, right, ECON_KINDS, " Jobs · applications · ads · deals ");
     }
 
@@ -1413,7 +1849,8 @@ impl App {
         for x in pr.iter().take(5) {
             lines.push(Line::from(format!("   {} led {} {}{}", x["organiser"].as_str().unwrap_or(""), x["turnout"], x["cause"].as_str().unwrap_or(""), if x["rowdy"].as_bool() == Some(true) { " (rowdy)" } else { "" })).fg(Color::Rgb(255, 150, 60)));
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Politics ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Politics ")), left);
         self.kind_feed(f, right, POL_KINDS, " Parties · Council · protests · elections ");
     }
 
@@ -1475,7 +1912,8 @@ impl App {
         }
         lines.push(Line::from(""));
         lines.push(Line::from(format!("   fares, last 30 days: ${:.0}", t["fares_last_30_days"].as_f64().unwrap_or(0.0))).dark_gray());
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Transit ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Transit ")), left);
         self.kind_feed(f, right, TRANSIT_KINDS, " Roads · buses · metro ");
     }
 
@@ -1510,7 +1948,8 @@ impl App {
         let mut ls = m["listings"].as_array().cloned().unwrap_or_default();
         ls.sort_by(|a, b| b["market_cap"].as_f64().unwrap_or(0.0).total_cmp(&a["market_cap"].as_f64().unwrap_or(0.0)));
         for l in &ls {
-            let name: String = l["company"].as_str().unwrap_or("").chars().take(24).collect();
+            let tag = if l["venture"].as_bool().unwrap_or(false) { "◆ " } else { "" };
+            let name: String = format!("{tag}{}", l["company"].as_str().unwrap_or("")).chars().take(24).collect();
             lines.push(Line::from(vec![
                 Span::raw(format!("   {name:<24} {:>9} ", format!("${:.2}", l["price"].as_f64().unwrap_or(0.0)))),
                 Span::styled(format!("{:>7} ", pct(&l["change_1d"])), Style::new().fg(col(&l["change_1d"]))),
@@ -1526,7 +1965,8 @@ impl App {
         for x in m["top_investors"].as_array().cloned().unwrap_or_default().iter().take(8) {
             lines.push(Line::from(format!("   {:<20} ${:.0}", x[0].as_str().unwrap_or(""), x[1].as_f64().unwrap_or(0.0))));
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Stocks ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Stocks ")), left);
         self.kind_feed(f, right, STOCK_KINDS, " IPOs · trades · surges & crashes ");
     }
 
@@ -1582,7 +2022,8 @@ impl App {
             lines.push(Line::from(""));
             lines.push(Line::from(format!("⛔ Bad credit: {}", bad.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))).light_red());
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Bank ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Bank ")), left);
         self.kind_feed(f, right, BANK_KINDS, " Accounts · loans · repayments · defaults ");
     }
 
@@ -1598,7 +2039,8 @@ impl App {
             lines.push(Line::styled(t, st));
         }
         let who = self.detail["agent"]["name"].as_str().unwrap_or("—").to_string();
-        f.render_widget(Paragraph::new(lines).block(Block::bordered().title(format!(" 🌳 {who}'s family tree "))), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).scroll((sc, 0)).block(Block::bordered().title(format!(" 🌳 {who}'s family tree "))), left);
         let mut all: Vec<Line> = vec![];
         for fam in &self.families {
             for l in fam.as_array().cloned().unwrap_or_default() {
@@ -1641,7 +2083,8 @@ impl App {
         for a in self.agents.iter().filter(|a| a["pregnant"].as_bool() == Some(true)) {
             lines.push(Line::from(format!("   {} — expecting a baby", a["name"].as_str().unwrap_or(""))).light_magenta());
         }
-        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(Block::bordered().title(" Calendar ")), left);
+        let sc = self.sc(lines.len());
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((sc, 0)).block(Block::bordered().title(" Calendar ")), left);
         self.kind_feed(f, right, CAL_KINDS, " Weekends · festivals · sports · ups & downs ");
     }
 
@@ -1742,7 +2185,7 @@ fn ev_color(k: &str) -> Color {
         "kiss" | "first_night" | "baby_plans" | "pregnancy" | "cared_for" | "craving" => Color::LightMagenta,
         "one_night_stand" => Color::Rgb(220, 120, 200),
         "declined" | "waited" => Color::Rgb(170, 170, 220),
-        "election_called" | "candidate" | "campaign" | "election_result" | "recall" | "mayor_gone" => Color::Rgb(255, 215, 120),
+        "election_called" | "candidate" | "campaign" | "election_result" | "recall" | "mayor_gone" | "campaign_donation" | "campaign_ad" | "bought_mayor" => Color::Rgb(255, 215, 120),
         "for_sale" | "acquisition" | "business_for_sale" | "business_sold" | "lease_signed" | "lease_renewed" | "hired" | "restaurant_opened" | "advert" | "job_offer" | "job_change" => Color::Rgb(120, 220, 200),
         "job_rejected" | "miscarriage" | "diagnosis" | "revenge" => Color::Rgb(230, 120, 120),
         "match" | "day_out" | "talent_show" | "gig" | "taught" | "dined" => Color::Rgb(150, 210, 255),
@@ -1779,6 +2222,7 @@ fn ev_color(k: &str) -> Color {
 
 #[derive(Clone)]
 struct Params {
+    screen: Screen,
     show_dead: bool,
     last_event: u64,
     last_talk: u64,
@@ -1791,6 +2235,9 @@ struct Params {
 #[derive(Default)]
 struct Fetched {
     view: Option<View>,
+    screen: Option<Screen>,
+    inside: Option<(u64, Value)>,
+    election: Option<Value>,
     status: Option<Result<Value, String>>,
     agents: Option<Value>,
     events: Option<Value>,
@@ -1802,6 +2249,8 @@ struct Fetched {
     families: Option<Value>,
     view_events: Option<Value>,
     market: Option<Value>,
+    wealth: Option<Value>,
+    growth: Option<Value>,
     transit: Option<Value>,
     bank: Option<Value>,
     businesses: Option<Value>,
@@ -1810,7 +2259,7 @@ struct Fetched {
 }
 
 fn fetch(c: &Client, p: &Params) -> Fetched {
-    let mut f = Fetched { view: Some(p.view), ..Default::default() };
+    let mut f = Fetched { view: Some(p.view), screen: Some(p.screen), ..Default::default() };
     match c.get("/status") {
         Ok(s) => f.status = Some(Ok(s)),
         Err(e) => {
@@ -1830,7 +2279,19 @@ fn fetch(c: &Client, p: &Params) -> Fetched {
     if p.view == View::Family {
         f.families = c.get("/families").ok();
     }
-    let kinds: Option<&[&str]> = match p.view {
+    if let Screen::Inside(id) = p.screen {
+        if let Ok(v) = c.get(&format!("/place/{id}")) {
+            f.inside = Some((id, v));
+        }
+    }
+    if p.screen == Screen::Election {
+        f.election = c.get("/election").ok();
+        f.view_events = c.get(&format!("/events?kinds={}&limit=300", election::CAMPAIGN_KINDS.join(","))).ok();
+    }
+    if p.screen == Screen::Map {
+        f.transit = c.get("/transit").ok();
+    }
+    let kinds: Option<&[&str]> = if p.screen != Screen::Board { None } else { match p.view {
         View::Love => Some(LOVE_KINDS),
         View::Civic => Some(CIVIC_KINDS),
         View::Economy => Some(ECON_KINDS),
@@ -1840,12 +2301,18 @@ fn fetch(c: &Client, p: &Params) -> Fetched {
         View::Stocks => Some(STOCK_KINDS),
         View::Transit => Some(TRANSIT_KINDS),
         _ => None,
-    };
+    } };
     if let Some(k) = kinds {
         f.view_events = c.get(&format!("/events?kinds={}&limit=300", k.join(","))).ok();
     }
-    if p.view == View::Stocks {
+    if matches!(p.view, View::Stocks | View::Economy) {
         f.market = c.get("/market").ok();
+    }
+    if p.view == View::Economy {
+        f.growth = c.get("/growth").ok();
+    }
+    if p.view == View::Wealth && p.screen == Screen::Board {
+        f.wealth = c.get("/wealth").ok();
     }
     if p.view == View::Transit {
         f.transit = c.get("/transit").ok();

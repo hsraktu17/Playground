@@ -149,8 +149,14 @@ impl World {
         self.court_day();
         self.police_day();
         self.education_day();
+        self.school_day();
+        self.tech_lab_day();
+        self.growth_plan_day();
         self.rehab_day();
         self.growth_day();
+        self.mergers_day();
+        self.ventures_day();
+        self.wealth_snapshot();
         self.stock_day();
         self.mill_day();
         self.transit_day();
@@ -291,7 +297,7 @@ impl World {
                 } else {
                     let cash = cash.min(self.agents[&owner].money);
                     self.agents.get_mut(&owner).unwrap().money -= cash;
-                    self.agents.get_mut(&id).unwrap().money += cash;
+                    self.agents.get_mut(&id).unwrap().earn("found money", cash);
                     self.karma(id, -0.15);
                     self.log("bad_deed", id, Some(owner), None, format!("{name} found {on}'s wallet and kept the ${cash:.0} inside."), json!({"deed": "kept_wallet", "cash": cash}));
                     self.feel(id, "guilty");
@@ -308,7 +314,7 @@ impl World {
                 let vn = self.name(v);
                 let take = (rf(30.0, 120.0) as f64).min(self.agents[&v].money);
                 self.agents.get_mut(&v).unwrap().money -= take;
-                self.agents.get_mut(&id).unwrap().money += take;
+                self.agents.get_mut(&id).unwrap().earn("theft", take);
                 self.karma(id, -0.25);
                 self.feel(v, "angry");
                 if chance(self.catch_chance()) {
@@ -347,7 +353,7 @@ impl World {
             if let Some(p) = poorest {
                 let gift = (money * 0.05).min(400.0);
                 self.agents.get_mut(&id).unwrap().money -= gift;
-                self.agents.get_mut(&p).unwrap().money += gift;
+                self.agents.get_mut(&p).unwrap().earn("gifts", gift);
                 self.karma(id, 0.15);
                 let pn = self.name(p);
                 self.log("donation", id, Some(p), None, format!("{name} quietly gave ${gift:.0} to {pn}, who was struggling."), json!({"amount": gift}));
@@ -358,7 +364,7 @@ impl World {
         // Windfalls favour good karma; misfortune finds bad karma.
         if chance(0.25 * dy * (1.0 + karma)) {
             let (what, amt) = pick(&[("won the town raffle", 300.0), ("found an old coin worth a fortune", 500.0), ("got an unexpected inheritance", 800.0), ("won a bet at the pub", 120.0)]);
-            self.agents.get_mut(&id).unwrap().money += amt;
+            self.agents.get_mut(&id).unwrap().earn("windfalls", amt);
             self.log("windfall", id, None, None, format!("{name} {what} (+${amt:.0})."), json!({"amount": amt, "karma": karma}));
             self.feel(id, "excited");
             return;

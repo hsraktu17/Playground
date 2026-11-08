@@ -66,7 +66,7 @@ impl World {
             .places
             .iter()
             .filter(|p| matches!(p.kind, PlaceKind::Office | PlaceKind::Workshop | PlaceKind::Supermarket | PlaceKind::Cafe | PlaceKind::Hospital))
-            .filter(|p| !company_sites.contains(&p.id) && !p.name.contains("School"))
+            .filter(|p| !company_sites.contains(&p.id) && !p.name.contains("School") && !self.is_venture_place(p.id))
             .map(|p| p.id)
             .collect();
         if town.is_empty() { lab } else { pick(&town) }
@@ -156,7 +156,10 @@ impl World {
     fn list_company(&mut self, bid: u64, seller: AgentId, why: &str) {
         let Some(b) = self.businesses.get(&bid) else { return };
         let n = b.founders.len().max(1) as f64;
-        let price = (self.company_value(bid) / n).round();
+        // A listed company's seller hands over their shares too, so the
+        // price is at least what those shares fetch on the exchange.
+        let shares = self.civic.exchange.listings.get(&bid).map(|l| self.held(seller, bid) as f64 * l.price).unwrap_or(0.0);
+        let price = (self.company_value(bid) / n).max(shares).round();
         let (name, place) = (b.name.clone(), b.place);
         let what = if n > 1.0 { format!("their share of {name}") } else { name.clone() };
         let sn = self.name(seller);
@@ -179,7 +182,7 @@ impl World {
         let cands: Vec<(AgentId, f64, bool)> = self
             .agents
             .values()
-            .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.project.is_none() && a.id != l.seller && !b.founders.contains(&a.id))
+            .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.project.is_none() && a.id != l.seller && !b.founders.contains(&a.id) && !self.is_teacher(a.id))
             .filter(|a| !self.is_official(a.id) && self.tenancy_of(a.id).is_none() && self.owned_by(a.id).is_empty())
             .filter_map(|a| {
                 let keen = self.entrepreneur_score(a) + 0.1 * a.karma as f64;
@@ -221,9 +224,16 @@ impl World {
         let b = b.clone();
         let _ = self.db.send(DbMsg::Business(b));
         let (sn, bn) = (self.name(seller), self.name(buyer));
+        // The seller's shares in the company go with it: owning a listed
+        // company means owning its shares, not just running it.
+        let shares = self.held(seller, bid);
+        if shares > 0 {
+            self.change_holding(seller, bid, -(shares as i64), 0.0);
+            self.change_holding(buyer, bid, shares as i64, price);
+        }
         let job = self.agents.get(&seller).map(|a| self.town_job(a));
         if let Some(a) = self.agents.get_mut(&seller) {
-            a.money += price;
+            a.earn("sold a business", price);
             a.business = None;
             if let Some(j) = job {
                 a.workplace = Some(j);
@@ -240,7 +250,8 @@ impl World {
         self.feel(buyer, "proud");
         self.feel(seller, if self.agents.get(&seller).map(|a| a.age_years >= 60.0).unwrap_or(false) { "nostalgic" } else { "hopeful" });
         let what = if whole { name } else { format!("{sn}'s share of {name}") };
-        self.log("business_sold", buyer, Some(seller), Some(place), format!("{bn} bought {what} from {sn} for ${price:.0}."), json!({"business_id": bid, "price": price}));
+        let with = if shares > 0 { format!(", with {sn}'s {shares} shares in it") } else { String::new() };
+        self.log("business_sold", buyer, Some(seller), Some(place), format!("{bn} bought {what} from {sn} for ${price:.0}{with}."), json!({"business_id": bid, "price": price, "shares": shares}));
     }
 
     // ---------- shops ----------
@@ -269,7 +280,7 @@ impl World {
         match current {
             Some(o) => {
                 if let Some(a) = self.agents.get_mut(&o) {
-                    a.money += price;
+                    a.earn("sold a shop", price);
                 }
             }
             None => self.book("sale of town shops", price),
@@ -293,9 +304,11 @@ impl World {
         let from = current.map(|o| format!("from {}", self.name(o))).unwrap_or_else(|| "from the town".into());
         let is_mayor = self.civic.mayor == Some(buyer);
         let leased = self.civic.leases.contains_key(&place);
+        // A teacher can own a shop as an investment but keeps teaching.
+        let teacher = self.is_teacher(buyer);
         if let Some(a) = self.agents.get_mut(&buyer) {
             a.remember(format!("I bought {} {from} for ${price:.0}.", p.name));
-            if a.business.is_none() && a.project.is_none() && !is_mayor && !leased {
+            if a.business.is_none() && a.project.is_none() && !is_mayor && !leased && !teacher {
                 a.workplace = Some(place);
                 a.job_rank = career::TOP_RANK;
             }
@@ -325,7 +338,7 @@ impl World {
         let cands: Vec<(AgentId, f64)> = self
             .agents
             .values()
-            .filter(|a| a.alive() && a.is_adult() && a.id != owner && a.business.is_none() && a.project.is_none() && a.age_years < 62.0)
+            .filter(|a| a.alive() && a.is_adult() && a.id != owner && a.business.is_none() && a.project.is_none() && a.age_years < 62.0 && !self.is_teacher(a.id))
             .filter(|a| !self.is_official(a.id) && self.tenancy_of(a.id).is_none() && self.owned_by(a.id).is_empty())
             .filter(|a| a.money + self.savings_of(a.id) >= rent * 20.0)
             .map(|a| (a.id, 0.5 * self.entrepreneur_score(a) + 0.5 * a.talents.get(talent).copied().unwrap_or(0.1) as f64))
@@ -365,7 +378,7 @@ impl World {
         let owner = self.owner_of(place);
         // The owner takes the shop back and works it again if they're free.
         if let Some(o) = owner {
-            let free = self.agents.get(&o).map(|a| a.alive() && a.business.is_none() && a.project.is_none() && a.age_years < 66.0).unwrap_or(false) && self.civic.mayor != Some(o);
+            let free = self.agents.get(&o).map(|a| a.alive() && a.business.is_none() && a.project.is_none() && a.age_years < 66.0).unwrap_or(false) && self.civic.mayor != Some(o) && !self.is_teacher(o);
             if free {
                 if let Some(a) = self.agents.get_mut(&o) {
                     a.workplace = Some(place);
@@ -408,7 +421,7 @@ impl World {
             let paid = self.can_pay(l.tenant, l.rent);
             if paid {
                 match owner.and_then(|o| self.agents.get_mut(&o)) {
-                    Some(a) => a.money += l.rent,
+                    Some(a) => a.earn("rent", l.rent),
                     None => self.book("rent from town shops", l.rent),
                 }
             }

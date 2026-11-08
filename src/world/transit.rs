@@ -85,6 +85,15 @@ pub struct Transit {
 }
 
 impl World {
+    /// Today's weather: about one day in four is wet.
+    pub fn is_rainy(&self) -> bool {
+        (self.day_number() as u64).wrapping_mul(2246822519) >> 5 & 3 == 0
+    }
+
+    pub fn season(&self) -> &'static str {
+        ["winter", "spring", "summer", "autumn"][(((self.year.fract() * 12.0) as usize + 1) / 3) % 4]
+    }
+
     pub fn is_driver(&self, id: AgentId) -> bool {
         self.civic.transit.drivers.contains(&id)
     }
@@ -102,7 +111,7 @@ impl World {
         let buses_running = t.buses > 0 && !t.drivers.is_empty();
         // Each person has their own tipping point: traffic, bad roads, rain and age
         // push more of them onto the bus.
-        let rainy = (self.day_number() as u64).wrapping_mul(2246822519) >> 5 & 3 == 0;
+        let rainy = self.is_rainy();
         let me = ((id.wrapping_mul(40503) >> 3) % 1000) as f64 / 1000.0;
         let pull = 0.1 + 0.6 * (t.congestion - 0.7).max(0.0) + 0.5 * (1.0 - t.road_quality) + if rainy { 0.25 } else { 0.0 } + if a.age_years >= 50.0 { 0.3 } else { 0.0 };
         if buses_running && a.money > 10.0 && (!bike || me < pull) {
@@ -358,7 +367,7 @@ impl World {
             let Some(d) = self
                 .agents
                 .values()
-                .filter(|a| a.alive() && a.is_adult() && a.age_years < 60.0 && a.business.is_none() && a.job_rank <= 2 && !self.is_official(a.id) && !self.is_company_staff(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && !self.civic.politics.council.contains(&a.id) && !self.civic.students.contains_key(&a.id))
+                .filter(|a| a.alive() && a.is_adult() && a.age_years < 60.0 && a.business.is_none() && a.job_rank <= 2 && !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.is_company_staff(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && !self.civic.politics.council.contains(&a.id) && !self.civic.students.contains_key(&a.id))
                 .filter(|a| a.workplace.map(|w| !self.civic.owners.contains_key(&w)).unwrap_or(true))
                 .max_by(|x, y| {
                     let k = |a: &Agent| (if a.workplace.is_none() { 2.0 } else { 0.0 }) - a.job_rank as f32 * 0.5 + a.traits.conscientiousness;

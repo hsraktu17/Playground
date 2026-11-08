@@ -36,6 +36,8 @@ pub enum Tier {
     Haiku,
     Sonnet,
     Opus,
+    /// The strongest mind there is (Claude Fable). Only one, by invitation.
+    Fable,
 }
 
 impl Tier {
@@ -45,6 +47,7 @@ impl Tier {
             Tier::Haiku => "haiku",
             Tier::Sonnet => "sonnet",
             Tier::Opus => "opus",
+            Tier::Fable => "claude-fable-5-1",
         }
     }
     /// Base "intelligence" used by the rule layer (research, business).
@@ -53,6 +56,7 @@ impl Tier {
             Tier::Haiku => 0.4,
             Tier::Sonnet => 0.65,
             Tier::Opus => 0.9,
+            Tier::Fable => 1.0,
         }
     }
 }
@@ -241,6 +245,9 @@ pub struct Agent {
     /// Lifetime spending by category.
     #[serde(default)]
     pub spending: BTreeMap<String, f64>,
+    /// Lifetime income by source (wages, dividends, ventures…).
+    #[serde(default)]
+    pub income: BTreeMap<String, f64>,
     #[serde(default)]
     pub trips: u32,
     /// Current feeling (see world::emotion::EMOTIONS).
@@ -321,6 +328,17 @@ fn calm() -> String {
 }
 
 impl Agent {
+    /// Money comes in from a named source: paid into their wallet and noted.
+    pub fn earn(&mut self, source: &str, amount: f64) {
+        self.money += amount;
+        self.note_income(source, amount);
+    }
+    /// Note income that went somewhere other than the wallet (savings).
+    pub fn note_income(&mut self, source: &str, amount: f64) {
+        if amount > 0.0 {
+            *self.income.entry(source.to_string()).or_default() += amount;
+        }
+    }
     pub fn is_adult(&self) -> bool {
         self.age_years >= ADULT_AGE
     }
@@ -496,4 +514,7 @@ pub struct Project {
     /// Decided when progress hits 100%, before the write-up.
     #[serde(default)]
     pub outcome: Option<bool>,
+    /// Which lab runs it: None = Eden Research Lab, Some(place) = another lab.
+    #[serde(default)]
+    pub lab: Option<u32>,
 }

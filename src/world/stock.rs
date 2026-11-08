@@ -7,12 +7,17 @@
 //! drift toward it, pushed around by buying and selling, momentum and news.
 //! Dividends are shared out by shareholding. A company that closes delists
 //! and its shares become worthless.
+//!
+//! Big ventures (the hotel, the factories, the airport...) can list too, once
+//! they've proved their earnings: 35% of a venture's shares go to the public,
+//! the money goes to its owners, and 35% of its income is paid out to those
+//! shareholders from then on.
 
 use super::*;
 use serde_json::json;
 
 pub const EXCHANGE: &str = "Eden Stock Exchange";
-const SHARES: u64 = 1000;
+pub const SHARES: u64 = 1000;
 const FOUNDER_SHARE: f64 = 0.6;
 /// Listing needs this much yearly revenue and this long in business.
 const LIST_REVENUE: f64 = 15000.0;
@@ -23,6 +28,18 @@ const PE: f64 = 9.0;
 const MARGIN: f64 = 0.35;
 /// What a trader needs in hand before investing.
 const MIN_PURSE: f64 = 800.0;
+/// Venture listings are keyed apart from businesses: this plus the venture's id.
+pub const VENTURE_KEY: u64 = 1 << 40;
+/// Ventures split into more, cheaper shares so ordinary people can afford them.
+pub const VENTURE_SHARES: u64 = 10_000;
+/// Share of a venture sold to the public (and of its income paid to them).
+const VENTURE_FLOAT: f64 = 0.35;
+/// A venture must be worth this much (four years' earnings) to list.
+const VENTURE_LIST_WORTH: f64 = 500_000.0;
+/// ...and have been open this long.
+const VENTURE_LIST_AGE: f64 = 90.0 / 365.0;
+/// What the town puts on a venture: years of its current earnings.
+const VENTURE_YEARS: f64 = 4.0;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Listing {
@@ -40,6 +57,15 @@ pub struct Listing {
     pub raised: f64,
     #[serde(default)]
     pub volume_today: i64,
+    /// Total shares (0 means the usual 1,000 of a business listing).
+    #[serde(default)]
+    pub shares: u64,
+}
+
+impl Listing {
+    pub fn count(&self) -> u64 {
+        if self.shares == 0 { SHARES } else { self.shares }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -61,11 +87,11 @@ impl World {
         self.places.iter().find(|p| p.name == EXCHANGE).map(|p| p.id)
     }
 
-    fn held(&self, id: AgentId, bid: u64) -> u64 {
+    pub(super) fn held(&self, id: AgentId, bid: u64) -> u64 {
         self.civic.exchange.holdings.get(&id).and_then(|h| h.get(&bid)).copied().unwrap_or(0)
     }
 
-    fn change_holding(&mut self, id: AgentId, bid: u64, delta: i64, paid: f64) {
+    pub(super) fn change_holding(&mut self, id: AgentId, bid: u64, delta: i64, paid: f64) {
         let h = self.civic.exchange.holdings.entry(id).or_default();
         let n = h.entry(bid).or_default();
         *n = (*n as i64 + delta).max(0) as u64;
@@ -81,8 +107,43 @@ impl World {
         }
     }
 
+    /// The venture behind a listing key, if it is a venture listing.
+    pub(super) fn venture_index(&self, key: u64) -> Option<usize> {
+        if key < VENTURE_KEY {
+            return None;
+        }
+        self.civic.ventures.list.iter().position(|v| v.id == key - VENTURE_KEY)
+    }
+
+    /// The name of a listed company or venture.
+    pub(super) fn listing_name(&self, key: u64) -> String {
+        match self.venture_index(key) {
+            Some(i) => self.civic.ventures.list[i].name.clone(),
+            None => self.businesses.get(&key).map(|b| b.name.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// A venture's yearly earnings at its last 30 days' rate.
+    fn venture_yearly(&self, i: usize) -> f64 {
+        let v = &self.civic.ventures.list[i];
+        v.income_30.iter().sum::<f64>() * 365.0 / v.income_30.len().max(1) as f64
+    }
+
     /// Fair value per share: profits times a multiple, plus cash in the company.
     fn fair_value(&self, bid: u64) -> f64 {
+        if let Some(i) = self.venture_index(bid) {
+            // Ventures: four years of earnings, nudged by whether they're growing.
+            let inc = &self.civic.ventures.list[i].income_30;
+            let n = inc.len();
+            let growth = if n >= 20 {
+                let recent: f64 = inc[n - 10..].iter().sum();
+                let before: f64 = inc[..10].iter().sum();
+                if before > 0.0 { (recent / before).clamp(0.8, 1.3) } else { 1.0 }
+            } else {
+                1.0
+            };
+            return (self.venture_yearly(i) * VENTURE_YEARS * growth / VENTURE_SHARES as f64).max(0.5);
+        }
         let g = self.civic.growth.get(&bid);
         let months = g.map(|g| g.monthly.len()).unwrap_or(0).max(1) as f64;
         let yearly = g.map(|g| g.monthly.iter().sum::<f64>()).unwrap_or(0.0) * 12.0 / months;
@@ -113,21 +174,24 @@ impl World {
             for (a, n) in holders {
                 let part = pay * n as f64 / SHARES as f64;
                 if let Some(x) = self.agents.get_mut(&a).filter(|x| x.alive()) {
-                    x.money += part;
+                    x.earn("dividends", part);
                     given += part;
+                    self.biz_paid(bid, a, part);
                 }
             }
             // Unsold shares' part stays in the company.
             if let Some(b) = self.businesses.get_mut(&bid) {
                 b.funds += pay - given;
             }
+            self.biz_book(bid, "dividends", pay - given);
             return;
         }
         let fs = self.businesses.get(&bid).map(|b| b.founders.clone()).unwrap_or_default();
         for f in &fs {
             if let Some(a) = self.agents.get_mut(f) {
-                a.money += pay / fs.len() as f64;
+                a.earn("dividends", pay / fs.len() as f64);
             }
+            self.biz_paid(bid, *f, pay / fs.len() as f64);
         }
     }
 
@@ -141,7 +205,7 @@ impl World {
             self.change_holding(*f, bid, each as i64, 0.0);
         }
         let ipo = SHARES - each * b.founders.len().max(1) as u64;
-        self.civic.exchange.listings.insert(bid, Listing { price, fair, ipo_price: price, ipo_year: self.year, ipo_left: ipo, pool: 0, history: vec![price], raised: 0.0, volume_today: 0 });
+        self.civic.exchange.listings.insert(bid, Listing { price, fair, ipo_price: price, ipo_year: self.year, ipo_left: ipo, pool: 0, history: vec![price], raised: 0.0, volume_today: 0, shares: SHARES });
         let place = self.exchange_place();
         let on = b.founders.iter().map(|f| self.name(*f)).collect::<Vec<_>>().join(" and ");
         self.log("ipo", b.founders.first().copied().unwrap_or(GOD_ID), None, place, format!("{} listed on the {EXCHANGE} at ${price:.2} a share (valuing it at ${:.0}). {on} keep{} 60%; {ipo} shares go on sale to the public.", b.name, price * SHARES as f64, if b.founders.len() == 1 { "s" } else { "" }), json!({"business_id": bid, "price": price}));
@@ -150,9 +214,82 @@ impl World {
         }
     }
 
+    /// A venture goes public: 35% of its shares are offered on the exchange.
+    fn ipo_venture(&mut self, i: usize) {
+        let v = self.civic.ventures.list[i].clone();
+        let key = VENTURE_KEY + v.id;
+        let fair = self.fair_value(key);
+        let price = (fair * 0.9 * 100.0).round() / 100.0;
+        let float = (VENTURE_SHARES as f64 * VENTURE_FLOAT) as u64;
+        self.civic.exchange.listings.insert(key, Listing { price, fair, ipo_price: price, ipo_year: self.year, ipo_left: float, pool: 0, history: vec![price], raised: 0.0, volume_today: 0, shares: VENTURE_SHARES });
+        self.civic.ventures.list[i].float = VENTURE_FLOAT;
+        let on = self.name(v.owner);
+        let mut keep = vec![on.clone()];
+        if let Some(p) = v.partner {
+            keep.push(self.name(p));
+        }
+        if v.town_share > 0.0 {
+            keep.push("Town Hall".into());
+        }
+        let place = self.exchange_place();
+        self.log(
+            "ipo",
+            v.owner,
+            v.partner,
+            place,
+            format!("{} went public on the {EXCHANGE} at ${price:.2} a share (valuing it at ${:.0}). {float} shares — 35% — go on sale to anyone in Eden, and they'll get 35% of its income; {} keep{} the rest.", v.name, price * VENTURE_SHARES as f64, keep.join(" and "), if keep.len() == 1 { "s" } else { "" }),
+            json!({"venture": v.id, "price": price}),
+        );
+        if let Some(a) = self.agents.get_mut(&v.owner) {
+            a.remember(format!("I listed {} on the stock exchange: 35% of it now belongs to whoever buys the shares.", v.name));
+        }
+        self.feel(v.owner, "proud");
+    }
+
+    /// Money from a venture's share sale goes to its owners, by their share.
+    fn venture_share_sale(&mut self, i: usize, raised: f64) {
+        let v = &self.civic.ventures.list[i];
+        let (o, p, s, t) = (v.owner, v.partner, v.partner_share, v.town_share.clamp(0.0, 1.0));
+        self.civic.ventures.list[i].share_sales += raised;
+        let to_town = raised * t;
+        if to_town > 0.0 {
+            self.book("venture share sales", to_town);
+        }
+        let rest = raised - to_town;
+        *self.bank.deposits.entry(o).or_default() += rest * (1.0 - s);
+        if let Some(p) = p {
+            *self.bank.deposits.entry(p).or_default() += rest * s;
+        }
+    }
+
+    /// Pays a listed venture's public shareholders their part of today's
+    /// income. Returns what was paid out; the unsold shares' part stays with
+    /// the owners.
+    pub(super) fn venture_dividend(&mut self, i: usize, pay: f64) -> f64 {
+        let key = VENTURE_KEY + self.civic.ventures.list[i].id;
+        if pay <= 0.0 || !self.civic.exchange.listings.contains_key(&key) {
+            return 0.0;
+        }
+        let float = VENTURE_SHARES as f64 * self.civic.ventures.list[i].float;
+        let holders: Vec<(AgentId, u64)> = self.civic.exchange.holdings.iter().filter_map(|(a, h)| h.get(&key).map(|n| (*a, *n))).collect();
+        let mut given = 0.0;
+        for (a, n) in holders {
+            let part = pay * n as f64 / float.max(1.0);
+            if let Some(x) = self.agents.get_mut(&a).filter(|x| x.alive()) {
+                x.earn("dividends", part);
+                given += part;
+            }
+        }
+        self.civic.ventures.list[i].dividends += given;
+        given
+    }
+
     fn delist(&mut self, bid: u64, why: &str) {
+        let name = self.listing_name(bid);
         let Some(l) = self.civic.exchange.listings.remove(&bid) else { return };
-        let name = self.businesses.get(&bid).map(|b| b.name.clone()).unwrap_or_default();
+        if let Some(i) = self.venture_index(bid) {
+            self.civic.ventures.list[i].float = 0.0;
+        }
         let mut lost = 0.0;
         let holders: Vec<AgentId> = self.civic.exchange.holdings.iter().filter(|(_, h)| h.contains_key(&bid)).map(|(a, _)| *a).collect();
         for a in &holders {
@@ -177,9 +314,54 @@ impl World {
         }
         let place = self.exchange_place();
         // Closed companies leave the exchange.
-        let gone: Vec<u64> = self.civic.exchange.listings.keys().copied().filter(|b| self.businesses.get(b).map(|x| x.closed).unwrap_or(true)).collect();
+        let gone: Vec<u64> = self
+            .civic
+            .exchange
+            .listings
+            .keys()
+            .copied()
+            .filter(|b| if *b >= VENTURE_KEY { self.venture_index(*b).map(|i| self.civic.ventures.list[i].stage != super::ventures::Stage::Open).unwrap_or(true) } else { self.businesses.get(b).map(|x| x.closed).unwrap_or(true) })
+            .collect();
         for b in gone {
             self.delist(b, "the company closed");
+        }
+        // Ventures that have proved their earnings can go public.
+        let now = self.year;
+        let vcands: Vec<usize> = (0..self.civic.ventures.list.len())
+            .filter(|&i| {
+                let v = &self.civic.ventures.list[i];
+                v.stage == super::ventures::Stage::Open
+                    && v.opened.map(|o| now - o >= VENTURE_LIST_AGE).unwrap_or(false)
+                    && v.income_30.len() >= 30
+                    && !self.civic.exchange.listings.contains_key(&(VENTURE_KEY + v.id))
+                    && self.agents.get(&v.owner).map(|a| a.alive()).unwrap_or(false)
+                    && self.venture_yearly(i) * VENTURE_YEARS >= VENTURE_LIST_WORTH
+            })
+            .collect();
+        for i in vcands {
+            if !chance(0.01) {
+                continue;
+            }
+            // The owner weighs it: cash now and less risk, against giving away
+            // a third of the income. Open, bold owners and those still owed
+            // their build cost go for it; the rest keep it private for now.
+            let v = &self.civic.ventures.list[i];
+            let (owner, last) = (v.owner, v.last_listing_thought);
+            if last.map(|t| now - t < 1.0).unwrap_or(false) {
+                continue;
+            }
+            let a = &self.agents[&owner];
+            let unpaid = ((v.cost - v.income) / v.cost).clamp(0.0, 1.0);
+            let score = 0.5 * a.traits.openness as f64 + 0.3 * unpaid - 0.2 * a.traits.conscientiousness as f64 + rf(-0.2, 0.2) as f64;
+            self.civic.ventures.list[i].last_listing_thought = Some(now);
+            if score > 0.25 {
+                self.ipo_venture(i);
+            } else {
+                let vn = self.civic.ventures.list[i].name.clone();
+                if let Some(a) = self.agents.get_mut(&owner) {
+                    a.remember(format!("I thought about listing {vn} on the stock exchange, but I'd rather keep all of it for now."));
+                }
+            }
         }
         // New listings: established, growing product companies.
         let cands: Vec<u64> = self
@@ -234,6 +416,26 @@ impl World {
                 let qty = if need { (*n).min(((150.0 / l.price).ceil() as u64).max(1)) } else { ((*n as f64) * if panic { 0.6 } else { 0.4 }).ceil() as u64 };
                 let price = l.price;
                 let value = qty as f64 * price;
+                // A venture's owner buys back its shares cheaply when nobody else will.
+                let buyback = if self.civic.exchange.cash < value && price < l.fair {
+                    self.venture_index(*b).map(|i| self.civic.ventures.list[i].owner).filter(|o| *o != t && self.savings_of(*o) >= value * 3.0)
+                } else {
+                    None
+                };
+                if let Some(o) = buyback {
+                    *self.bank.deposits.entry(o).or_default() -= value;
+                    let paid = self.civic.exchange.cost.get(&t).and_then(|c| c.get(b)).copied().unwrap_or(0.0);
+                    let avg = paid / *n as f64;
+                    self.change_holding(t, *b, -(qty as i64), -avg * qty as f64);
+                    self.change_holding(o, *b, qty as i64, value);
+                    self.agents.get_mut(&t).unwrap().earn("sold shares", value);
+                    if value >= 2000.0 {
+                        let (tn, on, bn) = (self.name(t), self.name(o), self.listing_name(*b));
+                        self.log("stock_trade", o, Some(t), place, format!("{on} bought back {qty} shares of {bn} from {tn} at ${price:.2} (${value:.0}) — cheap for what it earns."), json!({"business_id": b, "qty": qty, "price": price, "buyback": true}));
+                    }
+                    sold = true;
+                    break;
+                }
                 if self.civic.exchange.cash < value {
                     // No buyer at this price: the price slips.
                     let l = self.civic.exchange.listings.get_mut(b).unwrap();
@@ -244,13 +446,13 @@ impl World {
                 let paid = self.civic.exchange.cost.get(&t).and_then(|c| c.get(b)).copied().unwrap_or(0.0);
                 let avg = paid / *n as f64;
                 self.change_holding(t, *b, -(qty as i64), -avg * qty as f64);
-                self.agents.get_mut(&t).unwrap().money += value;
+                self.agents.get_mut(&t).unwrap().earn("sold shares", value);
                 let l = self.civic.exchange.listings.get_mut(b).unwrap();
                 l.pool += qty;
                 l.volume_today -= qty as i64;
                 let gain = value - avg * qty as f64;
                 if value >= 500.0 || (panic && value >= 200.0) {
-                    let (tn, bn) = (self.name(t), self.businesses[b].name.clone());
+                    let (tn, bn) = (self.name(t), self.listing_name(*b));
                     let why = if panic { "in a panic" } else if need { "to pay the bills" } else { "to lock in profits" };
                     self.log("stock_trade", t, None, place, format!("{tn} sold {qty} shares of {bn} at ${price:.2} {why} — {} ${:.0}.", if gain >= 0.0 { "a gain of" } else { "a loss of" }, gain.abs()), json!({"business_id": b, "qty": -(qty as i64), "price": price, "gain": gain}));
                 }
@@ -294,11 +496,16 @@ impl World {
             let raised = from_ipo as f64 * l.price;
             lm.raised += raised;
             self.civic.exchange.cash += (qty - from_ipo) as f64 * l.price;
-            if let Some(bz) = self.businesses.get_mut(&b) {
-                bz.funds += raised;
+            if let Some(i) = self.venture_index(b) {
+                self.venture_share_sale(i, raised);
+            } else {
+                if let Some(bz) = self.businesses.get_mut(&b) {
+                    bz.funds += raised;
+                }
+                self.biz_book(b, "share sale", raised);
             }
             if value >= 500.0 {
-                let (tn, bn) = (self.name(t), self.businesses[&b].name.clone());
+                let (tn, bn) = (self.name(t), self.listing_name(b));
                 self.log("stock_trade", t, None, place, format!("{tn} bought {qty} shares of {bn} at ${:.2} (${value:.0}).", l.price), json!({"business_id": b, "qty": qty, "price": l.price}));
             }
             self.feel(t, "hopeful");
@@ -306,7 +513,7 @@ impl World {
         // Close of trading: prices drift toward fair value, pushed by demand and noise.
         let mut moves: Vec<(String, f64)> = Vec::new();
         for b in &ids {
-            let bn = self.businesses[b].name.clone();
+            let bn = self.listing_name(*b);
             let l = self.civic.exchange.listings.get_mut(b).unwrap();
             let open = *l.history.last().unwrap_or(&l.price);
             let pull = 0.03 * (l.fair / l.price).ln();
@@ -347,7 +554,7 @@ impl World {
 
     pub(super) fn stock_lines(&self, me: AgentId) -> String {
         let Some(h) = self.civic.exchange.holdings.get(&me).filter(|h| !h.is_empty()) else { return String::new() };
-        let parts: Vec<String> = h.iter().filter_map(|(b, n)| Some(format!("{n} shares of {} (${:.2} each)", self.businesses.get(b)?.name, self.civic.exchange.listings.get(b)?.price))).collect();
+        let parts: Vec<String> = h.iter().filter_map(|(b, n)| Some(format!("{n} shares of {} (${:.2} each)", self.listing_name(*b), self.civic.exchange.listings.get(b)?.price))).collect();
         format!("You own {} — worth ${:.0} today.\n", parts.join(", "), self.portfolio_value(me))
     }
 
@@ -356,7 +563,7 @@ impl World {
         json!(h.iter().filter_map(|(b, n)| {
             let l = self.civic.exchange.listings.get(b)?;
             let paid = self.civic.exchange.cost.get(&id).and_then(|c| c.get(b)).copied().unwrap_or(0.0);
-            Some(json!({"company": self.businesses.get(b)?.name, "shares": n, "price": l.price, "value": l.price * *n as f64, "paid": paid}))
+            Some(json!({"company": self.listing_name(*b), "venture": *b >= VENTURE_KEY, "shares": n, "price": l.price, "value": l.price * *n as f64, "paid": paid}))
         }).collect::<Vec<_>>())
     }
 
@@ -373,7 +580,7 @@ impl World {
         let gdp = wages + profits + public;
         let n = people.len().max(1) as f64;
         json!({"gdp": gdp, "per_person": gdp / n, "wages": wages, "profits_rents_royalties": profits, "public_services": public, "population": people.len(),
-               "stock_market_cap": self.civic.exchange.listings.values().map(|l| l.price * SHARES as f64).sum::<f64>()})
+               "stock_market_cap": self.civic.exchange.listings.values().map(|l| l.price * l.count() as f64).sum::<f64>()})
     }
 
     pub fn market_json(&self) -> serde_json::Value {
@@ -387,8 +594,8 @@ impl World {
                 let mut top: Vec<(String, u64)> = ex.holdings.iter().filter_map(|(a, h)| h.get(b).map(|s| (self.name(*a), *s))).collect();
                 top.sort_by(|x, y| y.1.cmp(&x.1));
                 json!({
-                    "company": self.businesses.get(b).map(|x| x.name.clone()), "price": l.price, "fair_value": l.fair, "ipo_price": l.ipo_price, "listed": l.ipo_year,
-                    "market_cap": l.price * SHARES as f64, "change_1d": ch(1), "change_30d": ch(30), "raised_for_company": l.raised,
+                    "company": self.listing_name(*b), "venture": *b >= VENTURE_KEY, "shares": l.count(), "price": l.price, "fair_value": l.fair, "ipo_price": l.ipo_price, "listed": l.ipo_year,
+                    "market_cap": l.price * l.count() as f64, "change_1d": ch(1), "change_30d": ch(30), "raised_for_company": l.raised,
                     "unsold_ipo_shares": l.ipo_left, "history": l.history.iter().rev().take(30).rev().collect::<Vec<_>>(), "exchange_pool": l.pool, "top_holders": top.into_iter().take(5).collect::<Vec<_>>(),
                 })
             })
@@ -397,7 +604,7 @@ impl World {
         investors.sort_by(|x, y| y.1.total_cmp(&x.1));
         json!({
             "index": ex.index_history.last(), "index_history": ex.index_history.iter().rev().take(60).rev().collect::<Vec<_>>(), "open": self.exchange_place().is_some(), "index_30d_ago": ex.index_history.len().checked_sub(31).map(|i| ex.index_history[i]),
-            "listings": listings, "top_investors": investors.into_iter().take(10).collect::<Vec<_>>(), "exchange_cash": ex.cash, "economy": self.gdp_json(),
+            "listings": listings, "top_investors": investors.into_iter().take(10).collect::<Vec<_>>(), "exchange_cash": ex.cash, "economy": self.gdp_json(), "competition": self.markets_json(),
         })
     }
 }

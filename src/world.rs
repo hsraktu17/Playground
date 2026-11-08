@@ -29,7 +29,26 @@ mod police;
 mod education;
 mod rehab;
 mod growth;
+mod ledger;
+mod finance;
+mod stake;
+mod perks;
+mod cars;
+mod estate;
+mod investors;
+mod land;
+mod youthgrant;
+mod hiring;
+pub mod wealth;
+mod school;
+mod interior;
+mod techlab;
+mod growthplan;
+mod schoollife;
+pub use school::letter as school_letter;
 mod stock;
+mod mergers;
+mod ventures;
 mod transit;
 mod mill;
 mod psyche;
@@ -143,6 +162,10 @@ pub struct World {
     pub db: Sender<DbMsg>,
     pub llm_in_flight: usize,
     pub llm_window: VecDeque<Instant>,
+    /// Daily snapshots of everyone's income, spending and worth (last 31 days, not saved).
+    pub wealth_days: VecDeque<wealth::Snapshot>,
+    /// Everyone's social influence, worked out once per Eden day (day, map).
+    pub influence_cache: std::cell::RefCell<Option<(i64, HashMap<AgentId, f64>)>>,
     pub tokens_used: i64,
     pub dirty_rels: HashSet<(AgentId, AgentId)>,
     pub ticks: u64,
@@ -283,6 +306,8 @@ impl World {
             db,
             llm_in_flight: 0,
             llm_window: VecDeque::new(),
+            wealth_days: VecDeque::new(),
+            influence_cache: std::cell::RefCell::new(None),
             tokens_used: 0,
             dirty_rels: HashSet::new(),
             ticks: 0,
@@ -440,7 +465,7 @@ impl World {
     /// Pick the gender the town is short of (Opus minds go to whichever
     /// gender has fewer of them), so neither side dominates.
     pub fn balanced_gender(&self, tier: Tier, lean: f64) -> Gender {
-        let count = |g: Gender, opus: bool| self.agents.values().filter(|a| a.alive() && a.gender == g && (!opus || a.tier == Tier::Opus)).count();
+        let count = |g: Gender, opus: bool| self.agents.values().filter(|a| a.alive() && a.gender == g && (!opus || a.tier >= Tier::Opus)).count();
         let coin = || if rand::random_bool(0.5) { Gender::Male } else { Gender::Female };
         let short = |m: usize, f: usize| if m == f { None } else if m < f { Some(Gender::Male) } else { Some(Gender::Female) };
         if tier == Tier::Opus {
@@ -467,12 +492,25 @@ impl World {
         Some(self.spawn_unchecked(creator, req))
     }
 
+    /// A first name (and family name, unless given) that no living person in
+    /// Eden already has, so two children never share a name.
+    pub(super) fn unique_name(&self, gender: Gender, family: Option<&str>) -> String {
+        let mut name = String::new();
+        for _ in 0..60 {
+            name = format!("{} {}", names::first(gender), family.unwrap_or_else(|| names::family()));
+            if !self.agents.values().any(|a| a.alive() && a.name == name) {
+                break;
+            }
+        }
+        name
+    }
+
     /// Make a new soul regardless of the population cap (hires from outside).
     pub(super) fn spawn_unchecked(&mut self, creator: AgentId, req: SpawnRequest) -> AgentId {
         let tier = req.tier.unwrap_or_else(roll_tier);
         let gender = req.gender.unwrap_or_else(|| self.balanced_gender(tier, 0.8));
         let capability = req.capability.unwrap_or_else(roll_capability);
-        let name = req.name.unwrap_or_else(|| format!("{} {}", names::first(gender), names::family()));
+        let name = req.name.unwrap_or_else(|| self.unique_name(gender, None));
         let age = req.age.unwrap_or(18.0);
         let id = self.next_agent;
         self.next_agent += 1;
@@ -515,6 +553,7 @@ impl World {
             inventory: BTreeMap::new(),
             fav_store: None,
             spending: BTreeMap::new(),
+            income: BTreeMap::new(),
             trips: 0,
             emotion: "calm".into(),
             emotion_year: -1e9,
@@ -660,6 +699,7 @@ impl World {
             self.weddings();
         }
         self.births(dy_total);
+        self.drain_lab_ai(&mut jobs);
 
         if self.ticks % 15 == 0 {
             for a in self.agents.values().filter(|a| a.alive()) {
@@ -755,9 +795,10 @@ impl World {
         };
         let (wage_mult, fatigue_mult) = (self.tech.wage_mult(), self.tech.fatigue_mult());
         let uni = self.is_student(id).then(|| self.university());
-        let degree = self.degree_mult(id);
+        let degree = self.degree_mult(id) * self.teacher_pay_mult(id);
         let jail = self.jail();
-        let patrol = self.on_pub_patrol(id);
+        // A sick officer is off the beat until they recover.
+        let patrol = self.on_pub_patrol(id) && self.agents[&id].health >= 0.35;
         let pub_place = self.place_of(PlaceKind::Pub);
         let rehab = self.in_rehab(id).then(|| self.recovery_centre()).flatten();
         let sober_mult = if self.is_sober(id) { 0.3 } else { 1.0 };
@@ -864,7 +905,7 @@ impl World {
             Activity::Working | Activity::Researching => {
                 a.energy = (a.energy - 0.4 * fatigue_mult * bike * dd).max(0.0);
                 let wage = if a.business.is_some() { 0.0 } else { job_pay(job_kind, a) * career::rank_pay_mult(a.job_rank) * wage_mult * degree };
-                a.money += wage * dd as f64;
+                a.earn("wages", wage * dd as f64);
             }
             Activity::Socializing | Activity::Strolling | Activity::Playing => {
                 a.energy = (a.energy - 0.1 * dd).max(0.0);
@@ -975,8 +1016,9 @@ impl World {
         }
         for (mom, dad, married, trying) in couples {
             let kids = self.agents[&mom].children.len();
-            let rate = if trying { 0.9 } else if married { 0.25 } else { 0.0 };
-            if kids >= 4 || !chance(rate * dy / (1.0 + kids as f64)) {
+            let plan = self.plan_on();
+            let rate = if trying { if plan { 1.3 } else { 0.9 } } else if married { if plan { 0.4 } else { 0.25 } } else { 0.0 };
+            if kids >= if plan { 6 } else { 4 } || !chance(rate * dy / (1.0 + kids as f64)) {
                 continue;
             }
             if self.agents[&mom].pregnant_since.is_some() {
@@ -996,13 +1038,13 @@ impl World {
         // Inherit: mostly the base roll, nudged up by smarter parents. Opus stays rare.
         let best = m.tier.max(d.tier);
         let tier = match best {
-            Tier::Opus if chance(0.10) => Tier::Opus,
-            Tier::Opus | Tier::Sonnet if chance(0.45) => Tier::Sonnet,
+            Tier::Opus | Tier::Fable if chance(0.10) => Tier::Opus,
+            Tier::Opus | Tier::Fable | Tier::Sonnet if chance(0.45) => Tier::Sonnet,
             _ => roll_tier(),
         };
         let gender = self.balanced_gender(tier, 0.6);
         let family = d.name.split_whitespace().last().unwrap_or("").to_string();
-        let name = format!("{} {}", names::first(gender), family);
+        let name = self.unique_name(gender, Some(&family));
         let Some(id) = self.spawn(mom, SpawnRequest { name: Some(name.clone()), gender: Some(gender), tier: Some(tier), age: Some(0.0), ..Default::default() }) else { return };
         let hosp = self.place_of(PlaceKind::Hospital);
         let gen_ = m.generation.max(d.generation) + 1;
@@ -1032,6 +1074,7 @@ impl World {
             r.trust = 0.9;
         }
         self.log("birth", mom, Some(id), Some(hosp), format!("{} and {} welcomed a baby: {name} ({tier}).", m.name, d.name), serde_json::json!({"tier": tier, "gender": gender, "father": dad}));
+        self.plan_baby_bonus(mom);
         self.custody_for_newborn(mom, dad, id);
         if m.spouse != Some(dad) && mom != dad {
             self.log("unwed_parents", mom, Some(dad), Some(hosp), format!("{} and {} became parents without marrying — their choice, together.", m.name, d.name), serde_json::json!({}));
@@ -1121,6 +1164,10 @@ impl World {
         if founders.iter().any(|f| self.agents.get(f).map(|a| a.business.is_some() || !a.is_adult() || year - a.last_business_closed < 3.0).unwrap_or(true)) {
             return;
         }
+        // Teachers stay at the school rather than leave to start a business.
+        if founders.iter().any(|f| self.is_teacher(*f) || self.venture_keeps(*f)) {
+            return;
+        }
         let place_id = self.places.len() as u32;
         self.places.push(Place { id: place_id, name: name.clone(), kind: PlaceKind::Workshop });
         let id = self.next_business;
@@ -1167,9 +1214,12 @@ impl World {
             let funds = bz.funds;
             for f in &founders {
                 if let Some(a) = self.agents.get_mut(&f.id) {
-                    a.money += salary / founders.len() as f64;
+                    a.earn("business salary", salary / founders.len() as f64);
                 }
+                self.biz_paid(id, f.id, salary / founders.len() as f64);
             }
+            self.biz_book(id, "trade", revenue);
+            self.biz_book(id, "owner pay", -salary);
             if funds < -1500.0 {
                 self.close_business(id, "bankruptcy");
                 for f in &founders {
@@ -1341,7 +1391,7 @@ impl World {
             health = a.health,
             hunger = a.hunger,
             other_persona = o.persona(),
-            heart = format!("{}{}{}", self.heart_lines(me, other), self.life_lines(me), format!("{}{}{}", self.psyche_lines(me), self.bank_lines(me), format!("{}{}{}{}", self.alimony_lines(me), self.market_lines(me), self.custody_lines(me), format!("{}{}{}{}", self.court_lines(me), self.politics_lines(me), self.education_lines(me), format!("{}{}{}", self.rehab_lines(me), self.stock_lines(me), self.transit_lines(me)))))),
+            heart = format!("{}{}{}", self.heart_lines(me, other), self.life_lines(me), format!("{}{}{}", self.psyche_lines(me), self.bank_lines(me), format!("{}{}{}{}", self.alimony_lines(me), self.market_lines(me), self.custody_lines(me), format!("{}{}{}{}", self.court_lines(me), self.politics_lines(me), self.education_lines(me), format!("{}{}{}", self.rehab_lines(me), self.stock_lines(me), format!("{}{}", self.car_lines(me), self.transit_lines(me))))))),
             carrying = {
                 let c = self.carrying(me);
                 if c.is_empty() { String::new() } else { format!("You are carrying: {}.\n", c.join(", ")) }
@@ -1455,6 +1505,8 @@ impl World {
                         }
                         let loc = self.agents.get(&job.agent).map(|a| a.location);
                         self.log("prayer", job.agent, Some(GOD_ID), loc, format!("{name} answers God: \"{}\"", r.say), serde_json::json!({"thought": r.thought, "feeling": r.feeling}));
+                        // A whisper that names a venture becomes an idea to think over.
+                        self.consider_whisper(job.agent, &job.message, (0.5 + 0.5 * r.feeling).clamp(0.0, 1.0), r.venture.as_ref());
                     }
                     None => self.log("prayer", job.agent, Some(GOD_ID), None, format!("{name} heard God but could not find words."), serde_json::json!({})),
                 }
@@ -1628,7 +1680,7 @@ impl World {
             message: message.clone(),
             system: self.system_for(agent),
             prompt: format!(
-                "{}\n\nSuddenly you hear the voice of God, the creator of Eden, speaking only to you: \"{message}\"\nRespond in character.",
+                "{}\n\nSuddenly you hear the voice of God, the creator of Eden, speaking only to you: \"{message}\"\nRespond in character. You are your own person: if what God asks would be unfair or harmful to the people of Eden, you may refuse. If God's words suggest building or starting something, also add a key \"venture\" to your JSON: {{\"what\": \"<the kind of place, e.g. hotel, waterpark, car factory>\", \"name\": \"<what you'd call it>\", \"category\": \"<one of: hospitality, leisure, industry, shop, transport, finance, services>\", \"size\": \"<small, medium or large>\"}} — otherwise \"venture\": null.",
                 self.context_for_self(agent)
             ),
             tier: a.tier,
@@ -1646,7 +1698,7 @@ impl World {
     fn context_for_self(&self, me: AgentId) -> String {
         let a = &self.agents[&me];
         let mems = a.memories.iter().rev().take(6).cloned().collect::<Vec<_>>().join(" | ");
-        format!("Place: {}. Your mood {:.1}/1, money ${:.0}. Recent memories: {mems}", self.place_name(a.location), a.mood, a.money)
+        format!("Place: {}. Your mood {:.1}/1, money ${:.0} in hand{}. Recent memories: {mems}", self.place_name(a.location), a.mood, a.money, { let saved = self.savings_of(me); if saved >= 1.0 { format!(", ${saved:.0} saved in the bank (all yours to spend)") } else { String::new() } })
     }
 
     pub fn smite(&mut self, id: AgentId) -> Result<(), String> {
@@ -1667,7 +1719,7 @@ impl World {
         }
         a.health = 1.0;
         a.mood = 1.0;
-        a.money += 500.0;
+        a.earn("blessings", 500.0);
         a.remember("I felt blessed by God: healthy, happy and a little richer.");
         let (n, loc) = (a.name.clone(), a.location);
         self.log("blessing", GOD_ID, Some(id), Some(loc), format!("God blessed {n}."), serde_json::json!({}));

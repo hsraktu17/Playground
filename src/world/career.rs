@@ -55,6 +55,9 @@ impl World {
         if self.civic.associates.contains(&id) {
             return Some("Judge of Eden".into());
         }
+        if let Some(t) = self.venture_title(id) {
+            return Some(t);
+        }
         let w = a.workplace?;
         let p = self.places.get(w as usize)?;
         if self.civic.leases.get(&w).map(|l| l.tenant) == Some(id) {
@@ -86,7 +89,7 @@ impl World {
         let need = if a.job_rank >= TOP_RANK { self.mind_merit_needed(id) } else { merit_needed(a.job_rank) };
         if self.agents[&id].merit >= need {
             self.agents.get_mut(&id).unwrap().merit -= need;
-            if self.agents[&id].job_rank < TOP_RANK && self.agents[&id].business.is_none() {
+            if self.agents[&id].job_rank < TOP_RANK.min(self.rank_cap(id)) && self.agents[&id].business.is_none() {
                 self.promote(id);
             } else {
                 self.grow_mind(id);
@@ -155,7 +158,7 @@ impl World {
         let a = self.agents.get(&id)?;
         let w = a.workplace?;
         let kind = self.places.get(w as usize).map(|p| p.kind);
-        let pay = (crate::world::job_pay(kind, a) * rank_pay_mult(a.job_rank)) as f32;
+        let pay = (crate::world::job_pay(kind, a) * rank_pay_mult(a.job_rank) * self.teacher_pay_mult(id)) as f32;
         let fit = self.job_talent(id);
         let best = a.talents.values().copied().fold(0.0f32, f32::max);
         Some((0.35 * (fit / best.max(0.1)).min(1.0) + 0.25 * (pay / 200.0).min(1.0) + 0.2 * a.mood + 0.2 * a.job_rank as f32 / TOP_RANK as f32).clamp(0.0, 1.0))
@@ -200,10 +203,14 @@ impl World {
             .agents
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.business.is_none() && a.project.is_none() && a.workplace.is_some() && a.age_years < 65.0)
-            .filter(|a| !self.is_official(a.id) && self.operator_of(a.workplace.unwrap()) != Some(a.id) && !self.is_company_staff(a.id))
+            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && self.operator_of(a.workplace.unwrap()) != Some(a.id) && !self.is_company_staff(a.id))
             .map(|a| a.id)
             .collect();
         for id in ids {
+            // Teachers stay at the school.
+            if self.is_teacher(id) {
+                continue;
+            }
             let Some(sat) = self.job_satisfaction(id) else { continue };
             if sat > 0.55 || !chance(0.03 * (1.0 - sat as f64)) {
                 continue;
