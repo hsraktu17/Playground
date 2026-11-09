@@ -122,7 +122,7 @@ impl World {
                     return;
                 }
                 let on = self.name(v.owner);
-                *self.bank.deposits.entry(id).or_default() -= price;
+                self.take_savings(id, price);
                 *self.bank.deposits.entry(v.owner).or_default() += price;
                 let vm = &mut self.civic.ventures.list[i];
                 vm.partner = Some(id);
@@ -139,7 +139,7 @@ impl World {
             _ => {
                 // Shares: more cash for the exchange, where they buy as prices allow.
                 let more = (brought * 0.35).min(self.savings_of(id));
-                *self.bank.deposits.entry(id).or_default() -= more;
+                self.take_savings(id, more);
                 if let Some(a) = self.agents.get_mut(&id) {
                     a.money += more;
                     a.remember("I came to Eden to buy into its companies on the stock exchange.");
@@ -203,7 +203,7 @@ impl World {
             let price = (value * share * rf(1.0, 1.2) as f64).round();
             if price <= self.savings_of(id) * 0.5 {
                 let on = self.name(v.owner);
-                *self.bank.deposits.entry(id).or_default() -= price;
+                self.take_savings(id, price);
                 *self.bank.deposits.entry(v.owner).or_default() += price;
                 let vm = &mut self.civic.ventures.list[i];
                 vm.partner = Some(id);
@@ -218,7 +218,7 @@ impl World {
         }
         // 3. A war chest for the stock exchange.
         let more = (brought * 0.1).min(self.savings_of(id));
-        *self.bank.deposits.entry(id).or_default() -= more;
+        self.take_savings(id, more);
         if let Some(a) = self.agents.get_mut(&id) {
             a.money += more;
         }

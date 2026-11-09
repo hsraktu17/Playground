@@ -81,7 +81,7 @@ const POL_KINDS: &[&str] = &["budget_report", "town_loan", "town_loan_repaid", "
 const STOCK_KINDS: &[&str] = &["takeover", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "dividend"];
 const TRANSIT_KINDS: &[&str] = &["road_built", "road_widened", "road_repaved", "potholes", "traffic_jam", "bus_launched", "bus_added", "bus_crowded", "metro_approved", "metro_progress", "metro_stalled", "metro_opened", "mill_reopened", "mill_hired", "mill_report", "annex_leased", "annex_closed"];
 const BANK_KINDS: &[&str] = &["bank_opened", "bank_account", "loan_approved", "loan_rejected", "loan_repaid", "loan_overdue", "loan_default"];
-const ECON_KINDS: &[&str] = &["car_bought", "fleet_bought", "car_exports", "car_yard_full", "tycoon_arrived", "young_newcomer", "young_grant", "venture_revived", "land_opened", "land_granted", "land_short", "hire_policy", "venture_renamed", "investor_arrived", "investor_stake", "staff_bonus", "staff_perk", "stake_petition", "stake_approved", "stake_refused", "growth_royalty", "whisper_refused", "venture_abandoned", "idea_considered", "idea_accepted", "idea_declined", "land_bought", "venture_progress", "venture_stalled", "venture_opened", "venture_hired", "tenants_moved_in", "newcomer", "business_founded", "business_closed", "product_created", "product_launched", "contract", "advert", "restaurant_opened", "dined", "job_change", "job_offer", "job_rejected", "promotion", "mind_growth", "ascension", "acquisition", "hired", "for_sale", "business_for_sale", "business_sold", "business_unsold", "lease_signed", "lease_renewed", "lease_ended", "evicted", "rent_missed", "gig", "windfall", "dividend", "royalty"];
+const ECON_KINDS: &[&str] = &["lab_hired", "lab_rotation", "hobby_research", "perks_chosen", "perks_changed", "tech_launch", "tech_sale", "tech_sales", "tech_support", "inheritance", "estate_unclaimed", "estate_corrected", "manager_appointed", "manager_stepped_down", "trust_loan", "trust_sale", "trust_sale_paused", "bank_switch", "bank_bad_loan", "bank_run", "bank_rescue", "bank_failed", "venture_rescued", "venture_rescaled", "estate_moved_in", "estate_party", "car_bought", "fleet_bought", "car_exports", "car_yard_full", "tycoon_arrived", "young_newcomer", "young_grant", "venture_revived", "land_opened", "land_granted", "land_short", "hire_policy", "venture_renamed", "investor_arrived", "investor_stake", "staff_bonus", "staff_perk", "stake_petition", "stake_approved", "stake_refused", "growth_royalty", "whisper_refused", "venture_abandoned", "idea_considered", "idea_accepted", "idea_declined", "land_bought", "venture_progress", "venture_stalled", "venture_opened", "venture_hired", "tenants_moved_in", "newcomer", "business_founded", "business_closed", "product_created", "product_launched", "product_rival", "takeover_blocked", "contract_retendered", "contract", "advert", "restaurant_opened", "dined", "job_change", "job_offer", "job_rejected", "promotion", "mind_growth", "ascension", "acquisition", "hired", "for_sale", "business_for_sale", "business_sold", "business_unsold", "lease_signed", "lease_renewed", "lease_ended", "evicted", "rent_missed", "gig", "windfall", "dividend", "royalty"];
 const CAL_KINDS: &[&str] = &["festival", "talent_show", "day_out", "match", "birthday", "anniversary", "party", "gig", "pub", "midlife_start", "midlife", "midlife_over", "mood_swing", "period", "period_late", "negative_test", "diagnosis", "taught"];
 
 #[derive(PartialEq, Clone, Copy)]
@@ -1441,8 +1441,9 @@ impl App {
                 num("money"), d["daily_pay"].as_f64().unwrap_or(0.0), d["title"].as_str().unwrap_or("no job"), a["heartbreaks"], a["children"].as_array().map(|c| c.len()).unwrap_or(0)
             )),
             Line::from(format!(
-                "🏦 savings ${:.0}{}{}{}",
+                "🏦 savings ${:.0}{}{}{}{}",
                 d["savings"].as_f64().unwrap_or(0.0),
+                if d["locked"].as_f64().unwrap_or(0.0) > 0.0 { format!("   🔒 ${:.0} locked until 18", d["locked"].as_f64().unwrap_or(0.0)) } else { String::new() },
                 if d["debt"].as_f64().unwrap_or(0.0) > 0.0 { format!("   💳 owes the bank ${:.0}", d["debt"].as_f64().unwrap_or(0.0)) } else { String::new() },
                 d["alimony"].as_array().map(|v| v.iter().map(|o| {
                     let (role, with, daily, behind) = (o["role"].as_str().unwrap_or(""), o["with"].as_str().unwrap_or("?"), o["daily"].as_f64().unwrap_or(0.0), o["arrears"].as_f64().unwrap_or(0.0));
@@ -2010,12 +2011,24 @@ impl App {
         lines.push(Line::from("💰 Savers").bold().underlined());
         let savers = b["savers"].as_array().cloned().unwrap_or_default();
         let top = savers.first().and_then(|x| x["balance"].as_f64()).unwrap_or(1.0).max(1.0);
-        for sv in savers.iter().take(12) {
+        lines.push(Line::from(format!("   {} accounts (scroll with PgUp/PgDn or the mouse wheel)", savers.len())).dark_gray());
+        for sv in savers.iter() {
             let v = sv["balance"].as_f64().unwrap_or(0.0);
             lines.push(Line::from(format!("   {:<18} {} ${:.0}", sv["name"].as_str().unwrap_or(""), bar(v / top), v)).light_green());
         }
-        if savers.len() > 12 {
-            lines.push(Line::from(format!("   … and {} more", savers.len() - 12)).dark_gray());
+        // Children's inheritance, locked until they turn 18.
+        let locked = b["children_locked"].as_array().cloned().unwrap_or_default();
+        if !locked.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from("🔒 Locked for children (released at 18)").bold().underlined());
+            let ltop = locked.first().and_then(|x| x["balance"].as_f64()).unwrap_or(1.0).max(1.0);
+            for c in &locked {
+                let v = c["balance"].as_f64().unwrap_or(0.0);
+                lines.push(Line::from(format!(
+                    "   {:<18} {} ${:.0}   age {:.0} · unlocks in {:.1} years",
+                    c["name"].as_str().unwrap_or(""), bar(v / ltop), v, c["age"].as_f64().unwrap_or(0.0), c["unlocks_in_years"].as_f64().unwrap_or(0.0)
+                )).light_cyan());
+            }
         }
         let bad = b["defaulters"].as_array().cloned().unwrap_or_default();
         if !bad.is_empty() {

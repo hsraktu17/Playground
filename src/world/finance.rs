@@ -134,9 +134,7 @@ impl World {
             a.money -= from_cash;
             let rest = amount - from_cash;
             if rest > 0.0 {
-                let d = self.bank.deposits.entry(id).or_default();
-                let take = rest.min(*d);
-                *d -= take;
+                let take = self.take_savings(id, rest);
                 if take + from_cash < amount * 0.99 {
                     if let Some(a) = self.agents.get_mut(&id) {
                         a.money += from_cash;

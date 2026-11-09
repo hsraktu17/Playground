@@ -142,6 +142,41 @@ pub struct Civic {
     /// Cars made in Eden and who owns them.
     #[serde(default)]
     pub cars: super::cars::Cars,
+    /// Private banks' savings accounts, by venture id.
+    #[serde(default)]
+    pub pbanks: BTreeMap<u64, super::pbank::PrivBank>,
+    /// Tech companies' products, by venture id.
+    #[serde(default)]
+    pub tech: BTreeMap<u64, super::techprod::TechLine>,
+    /// Ventures left to several heirs: the owner's part of the profit is
+    /// split equally between them. Venture id -> heirs.
+    #[serde(default)]
+    pub venture_heirs: BTreeMap<u64, Vec<AgentId>>,
+    /// Shops left to several heirs, split the same way. Place id -> heirs.
+    #[serde(default)]
+    pub shop_heirs: BTreeMap<u32, Vec<AgentId>>,
+    /// Companies left to several heirs or to children: profits split
+    /// equally between them; Town Hall runs it while they're all children.
+    #[serde(default)]
+    pub business_heirs: BTreeMap<u64, Vec<AgentId>>,
+    /// Managers Town Hall appoints to run a company for child heirs.
+    /// Business id -> manager.
+    #[serde(default)]
+    pub business_managers: BTreeMap<u64, AgentId>,
+    /// Starting money Town Hall lent to companies it runs for children,
+    /// still owed. Business id -> amount.
+    #[serde(default)]
+    pub trust_loans: BTreeMap<u64, f64>,
+    /// Months in a row a Town Hall-run company lost money: business id ->
+    /// (last month checked, losing months).
+    #[serde(default)]
+    pub trust_losing: BTreeMap<u64, (i64, u32)>,
+    /// Money held for children until they turn 18.
+    #[serde(default)]
+    pub child_trust: BTreeMap<AgentId, f64>,
+    /// The Research Lab's hiring and hobby scientists.
+    #[serde(default)]
+    pub lab_staff: super::labstaff::LabStaff,
     /// The Old Mill: town workshop and leasable annex.
     #[serde(default)]
     pub mill: super::mill::Mill,
@@ -222,6 +257,17 @@ impl World {
     /// if it's rented, else the owner), or to the treasury if unowned.
     pub(super) fn till(&mut self, place: u32, amount: f64) {
         let kind = self.places.get(place as usize).map(|p| p.kind).unwrap_or(PlaceKind::Supermarket);
+        // A shop left to several heirs: they share the takings equally.
+        if !self.civic.leases.contains_key(&place) && self.civic.shop_heirs.contains_key(&place) {
+            let cut = amount * owner_share(kind);
+            let tax = cut * self.tax_rate();
+            let heirs = self.civic.shop_heirs[&place].clone();
+            if self.pay_heirs(&heirs, cut - tax, "shop takings") {
+                *self.civic.owner_income.entry(place).or_default() += cut - tax;
+                self.book("shop tax", tax);
+                return;
+            }
+        }
         match self.operator_of(place) {
             Some(o) => {
                 let cut = amount * owner_share(kind);
@@ -310,7 +356,7 @@ impl World {
         } else if self.agents[&b].money + self.savings_of(b) >= price {
             let from_bank = price - self.agents[&b].money.max(0.0);
             self.agents.get_mut(&b).unwrap().money -= price - from_bank;
-            *self.bank.deposits.get_mut(&b).unwrap() -= from_bank;
+            self.take_savings(b, from_bank);
             true
         } else {
             false
@@ -399,7 +445,7 @@ impl World {
             .businesses
             .values()
             .filter(|b| !b.closed && b.funds > 400.0)
-            .filter_map(|b| b.founders.first().map(|f| (b.id, *f, b.name.clone())))
+            .filter_map(|b| self.biz_lead(b.id).map(|f| (b.id, f, b.name.clone())))
             .collect();
         for (bid, founder, bname) in biz {
             if self.civic.ads.get(&bid).map(|u| *u > self.year).unwrap_or(false) || !chance(0.012) {

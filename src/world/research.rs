@@ -96,14 +96,45 @@ const RESULT_SCHEMA: &str = r#"Respond with ONLY a JSON object, no prose, no cod
  "thought": "<your private feeling, 1 sentence>",
  "feeling": <-1.0 to 1.0>}"#;
 
+/// Rule-based research ideas, in the order a town would reach them: each
+/// field's first idea comes before its second, and so on. A discovered idea
+/// is never researched again.
 const FALLBACK_PROJECTS: &[(&str, &str, &str, Field)] = &[
     ("Faster-healing salves", "Can a herbal salve halve recovery time?", "Test blends on minor injuries at the hospital", Field::Medicine),
+    ("Willow-bark fever tea", "Can willow bark bring a fever down?", "Brew it at different strengths for sick patients", Field::Medicine),
+    ("Boiled clean water", "Does boiling water stop stomach sickness?", "Compare sickness in homes that boil and homes that don't", Field::Medicine),
+    ("Splints and crutches", "Can broken bones heal straighter?", "Shape splints from ash wood and track healing", Field::Medicine),
+    ("Herb garden pharmacy", "Which herbs ease which pains?", "Grow twenty herbs and log what each one helps", Field::Medicine),
     ("Twice the harvest", "Can we grow food twice as fast?", "Trial soil mixes in the park beds", Field::Food),
+    ("Salt-cured stores", "Can food keep through winter?", "Cure fish and meat in salt and check them monthly", Field::Food),
+    ("Lake fish traps", "Can the lake feed more people?", "Weave traps and count the catch each morning", Field::Food),
+    ("Crop rotation plan", "Does changing crops each year rest the soil?", "Rotate beans, grain and roots across park beds", Field::Food),
+    ("Honeybee hives", "Can bees sweeten food and help crops?", "Build hives near the beds and measure the yield", Field::Food),
     ("Lakeside water wheel", "Can the lake power the town?", "Build a small wheel and measure output", Field::Energy),
+    ("Hilltop windmill", "Can the wind grind grain for us?", "Raise a mill on the hill and time the grinding", Field::Energy),
+    ("Charcoal kilns", "Can we make fuel that burns hotter?", "Bake wood slowly in clay kilns", Field::Energy),
+    ("Sun-warmed water", "Can sunlight heat our water?", "Run dark pipes across a sunny roof", Field::Energy),
+    ("Copper wire dynamo", "Can a spinning wheel make a spark of power?", "Wind copper coils around a magnet on the water wheel", Field::Energy),
     ("A lighter cart", "Can carts carry more with less effort?", "Rebuild an axle with new bearings", Field::Transport),
+    ("Paved town roads", "Do smooth roads make every trip faster?", "Pave one street and time carts on it", Field::Transport),
+    ("Canal boats", "Can boats carry loads across the lake?", "Build a flat boat and ferry goods", Field::Transport),
+    ("Chain-drive gears", "Can gears make pedalling easier?", "Fit a chain and gears to a cart wheel", Field::Transport),
+    ("Lakeside rail line", "Can a cart on rails carry the whole market?", "Lay a short track and push loaded wagons", Field::Transport),
     ("Why the sky glows at dusk", "What makes Eden's sunsets glow?", "Record the sky every evening", Field::Knowledge),
+    ("Eden's star chart", "Can the stars tell us the seasons?", "Map the night sky from the hill every month", Field::Knowledge),
+    ("Movable type press", "Can we print books instead of copying them?", "Carve letters in wood and test inks", Field::Knowledge),
+    ("Glass lenses", "Can curved glass make small things big?", "Grind glass and look at leaves and water", Field::Knowledge),
+    ("Eden's first almanac", "Can we predict the weather and harvest?", "Gather years of notes into one book", Field::Knowledge),
     ("What makes Eden happy", "Why are some days happier than others?", "Interview people at the cafe", Field::Society),
+    ("Fair market rules", "Do clear rules make trade kinder?", "Draft market rules and watch for disputes", Field::Society),
+    ("Neighbour help rota", "Does sharing chores make streets friendlier?", "Run a rota on one street for a season", Field::Society),
+    ("Festival calendar", "Do regular festivals lift the town's mood?", "Plan a festival each season and measure mood", Field::Society),
+    ("Shared tool shed", "Can a shared shed save everyone money?", "Lend tools from one shed and log the savings", Field::Society),
     ("Signs of the maker", "Is there evidence that God shaped Eden?", "Catalogue patterns too neat to be chance", Field::Faith),
+    ("Evening hymn book", "Does singing together calm people?", "Collect songs and hold evening singing", Field::Faith),
+    ("Garden of reflection", "Can a quiet garden ease grief?", "Plant a garden by the chapel and talk to visitors", Field::Faith),
+    ("Rites for the dead", "How can we help families say goodbye?", "Ask grieving families what helped them most", Field::Faith),
+    ("Lantern vigil", "Does a shared vigil bring hope?", "Hold a lantern walk and ask how people feel", Field::Faith),
 ];
 
 impl World {
@@ -154,6 +185,10 @@ impl World {
         let Some(a) = self.agents.get(&id) else { return };
         match a.project {
             None => {
+                // A hobby scientist in for the evening: join a bench, or start one.
+                if self.hobby_research_start(id) {
+                    return;
+                }
                 // A crowded lab: join someone's bench instead of starting yet another project.
                 let lab = self.place_of(PlaceKind::ResearchLab);
                 let active: Vec<AgentId> = self.projects.values().filter(|p| p.status == ProjectStatus::Active && p.lab.is_none() && p.collaborators.len() < 2).map(|p| p.lead).filter(|l| *l != id).collect();
@@ -419,9 +454,52 @@ impl World {
         id
     }
 
+    /// The next idea nobody has found or is working on: each field's
+    /// earliest untried idea, favouring fields with the most room to grow.
+    fn next_idea(&self) -> Option<(&'static str, &'static str, &'static str, Field)> {
+        let taken = |t: &str| {
+            self.projects.values().any(|p| {
+                matches!(p.status, ProjectStatus::Active | ProjectStatus::Succeeded) && (p.title.eq_ignore_ascii_case(t) || p.discovery.as_deref().map(|d| d.eq_ignore_ascii_case(t)).unwrap_or(false))
+            })
+        };
+        let mut seen: Vec<Field> = Vec::new();
+        let mut options: Vec<((&'static str, &'static str, &'static str, Field), f64)> = Vec::new();
+        for idea in FALLBACK_PROJECTS {
+            if seen.contains(&idea.3) || taken(idea.0) {
+                continue;
+            }
+            seen.push(idea.3);
+            // Fields already at the top level still make new products, but less often.
+            let w = if self.tech.level(idea.3) >= 5 { 1.0 } else { 3.0 };
+            options.push((*idea, w));
+        }
+        let total: f64 = options.iter().map(|o| o.1).sum();
+        let mut r = rand::random_range(0.0..total.max(1e-9));
+        for (idea, w) in &options {
+            if r < *w {
+                return Some(*idea);
+            }
+            r -= w;
+        }
+        options.last().map(|o| o.0)
+    }
+
     /// Rule-based project choice for when no model can be asked.
-    fn start_project_fallback(&mut self, id: AgentId) {
-        let (t, q, ap, f) = FALLBACK_PROJECTS[rand::random_range(0..FALLBACK_PROJECTS.len())];
+    pub(super) fn start_project_fallback(&mut self, id: AgentId) {
+        let Some((t, q, ap, f)) = self.next_idea() else {
+            // Every idea Eden knows of has been found: refine an old one.
+            let (t, q, ap, f) = FALLBACK_PROJECTS[rand::random_range(0..FALLBACK_PROJECTS.len())];
+            let n = self.projects.values().filter(|p| p.title.starts_with(t)).count() + 1;
+            let t = format!("{t} (mark {n})");
+            let pid = self.new_project(id, t.clone(), q.into(), ap.into(), f);
+            let name = self.name(id);
+            let lab = self.place_of(PlaceKind::ResearchLab);
+            if let Some(a) = self.agents.get_mut(&id) {
+                a.remember(format!("I started a research project: \"{t}\"."));
+            }
+            self.log("research_started", id, None, Some(lab), format!("{name} began improving on an old discovery: \"{t}\" ({}).", f.label()), serde_json::json!({"project_id": pid, "field": f, "rule_based": true}));
+            return;
+        };
         let pid = self.new_project(id, t.into(), q.into(), ap.into(), f);
         let name = self.name(id);
         let lab = self.place_of(PlaceKind::ResearchLab);
@@ -579,7 +657,7 @@ impl World {
     pub(super) fn orphan_research_day(&mut self) {
         let lab = self.place_of(PlaceKind::ResearchLab);
         let alive = |w: &World, id: AgentId| w.agents.get(&id).map(|a| a.status == Status::Alive).unwrap_or(false);
-        let at_bench = |w: &World, id: AgentId, pid: u64| alive(w, id) && w.is_researcher(id) && w.agents[&id].project == Some(pid);
+        let at_bench = |w: &World, id: AgentId, pid: u64| alive(w, id) && (w.is_researcher(id) || w.is_lab_hobbyist(id)) && w.agents[&id].project == Some(pid);
         let orphans: Vec<u64> = self
             .projects
             .values()

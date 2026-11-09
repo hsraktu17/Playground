@@ -111,7 +111,9 @@ impl World {
             (a.name.clone(), a.job_rank, a.workplace)
         };
         let (pname, kind) = place.and_then(|p| self.places.get(p as usize)).map(|p| (p.name.clone(), Some(p.kind))).unwrap_or_default();
-        let title = rank_title(&pname, kind, rank);
+        // At a venture with its own ladder (a tech company, the airport), use it.
+        let vt = self.venture_title(id).and_then(|t| t.rsplit_once(" at ").map(|x| x.0.to_string()));
+        let title: String = vt.unwrap_or_else(|| rank_title(&pname, kind, rank).to_string());
         if let Some(a) = self.agents.get_mut(&id) {
             a.remember(format!("I was promoted to {title} at {pname}."));
             a.mood = lift(a.mood, 0.2);

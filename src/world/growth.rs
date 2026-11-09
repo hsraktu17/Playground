@@ -88,8 +88,10 @@ impl World {
         id
     }
 
+    /// On a company's staff — or a researcher signed up at the lab for
+    /// their stint. Either way, other employers don't poach them.
     pub fn is_company_staff(&self, id: AgentId) -> bool {
-        self.civic.growth.values().any(|g| g.staff.contains(&id))
+        self.civic.growth.values().any(|g| g.staff.contains(&id)) || self.lab_bound(id)
     }
 
     fn recruit_for(&self, place: u32, own: &[AgentId]) -> Option<AgentId> {
@@ -98,7 +100,7 @@ impl World {
         self.agents
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.age_years < 65.0 && a.business.is_none() && a.project.is_none() && !taken.contains(&a.id) && a.workplace != Some(place))
-            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && a.job_rank <= 2)
+            .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.in_jail(a.id) && !self.in_rehab(a.id) && !self.lab_bound(a.id) && a.job_rank <= 2)
             .filter(|a| a.workplace.map(|w| self.operator_of(w).is_none()).unwrap_or(true))
             .map(|a| (a.id, if a.workplace.is_none() { 1.0 } else { 0.0 } + a.traits.conscientiousness as f64 + rf(0.0, 0.5) as f64))
             .max_by(|x, y| x.1.total_cmp(&y.1))
@@ -121,7 +123,7 @@ impl World {
         for bid in open {
             let place = self.businesses[&bid].place;
             let bname = self.businesses[&bid].name.clone();
-            let owner = self.businesses[&bid].founders.first().copied().unwrap_or(GOD_ID);
+            let owner = self.biz_lead(bid).unwrap_or(GOD_ID);
             let on = self.name(owner);
             let mut g = self.civic.growth.remove(&bid).unwrap_or_default();
             if g.last_review == 0.0 {

@@ -78,7 +78,7 @@ impl World {
             self.agents.get_mut(&id).unwrap().money -= amount;
             true
         } else if self.savings_of(id) >= amount {
-            *self.bank.deposits.get_mut(&id).unwrap() -= amount;
+            self.take_savings(id, amount);
             true
         } else {
             false

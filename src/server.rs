@@ -138,6 +138,7 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/techlab", get(techlab))
         .route("/ventures", get(ventures))
         .route("/wealth", get(wealth))
+        .route("/estate/redo", post(redo_estate))
         .with_state(app.clone());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", opts.port)).await?;
     println!(
@@ -364,7 +365,7 @@ async fn agent_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
             "crisis": w.in_crisis(id), "cycle": w.cycle_phase(id), "pregnancy_weeks": if a.pregnancy_known { w.pregnancy_weeks(id) } else { None },
             "grudges": a.grudges.iter().map(|(k, (v, why))| json!({"against": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
             "owns": w.owned_by(id).iter().map(|p| w.places.get(*p as usize).map(|x| x.name.clone())).collect::<Vec<_>>(),
-            "savings": w.savings_of(id), "debt": w.debt_of(id),
+            "savings": w.savings_of(id), "debt": w.debt_of(id), "locked": w.child_trust_of(id),
             "loans": w.bank.loans.iter().filter(|l| l.borrower == id).collect::<Vec<_>>(),
             "alimony": w.alimony_of(id), "business_income": w.business_income(id), "deals": w.deals_of(id), "custody": w.custody_of(id), "court": w.court_of(id), "politics": w.politics_of(id), "education": w.education_of(id), "stocks": w.stocks_of(id), "commute": w.commute_json(id),
             "family": w.tree_lines(id)})
@@ -469,7 +470,7 @@ async fn research(State(app): State<App>) -> R {
     projects.sort_by_key(|p| (p.status != ProjectStatus::Active, std::cmp::Reverse(p.id)));
     let fields = [Field::Medicine, Field::Food, Field::Energy, Field::Transport, Field::Knowledge, Field::Society, Field::Faith];
     let tech: Vec<Value> = fields.iter().map(|f| json!({"field": f, "level": w.tech.level(*f), "effect": f.effect()})).collect();
-    Json(json!({"ok": true, "projects": projects.iter().map(|p| project_json(&w, p)).collect::<Vec<_>>(), "tech": tech}))
+    Json(json!({"ok": true, "projects": projects.iter().map(|p| project_json(&w, p)).collect::<Vec<_>>(), "tech": tech, "lab": w.lab_json()}))
 }
 
 async fn products(State(app): State<App>) -> R {
@@ -484,7 +485,7 @@ async fn products(State(app): State<App>) -> R {
                    "inventors": p.inventors.iter().map(|i| nm(*i)).collect::<Vec<_>>(),
                    "business": b.map(|b| b.name.clone()), "business_place": b.map(|b| b.place),
                    "maker": b.and_then(|b| b.founders.first().map(|f| nm(*f))), "open": b.map(|b| !b.closed).unwrap_or(false),
-                   "funds": b.map(|b| b.funds), "price": p.price, "unit_cost": p.unit_cost, "units_sold": p.units_sold,
+                   "funds": b.map(|b| b.funds), "exclusive_until": p.exclusive_until, "open_licence": p.open_licence, "copy_of": p.original, "price": p.price, "unit_cost": p.unit_cost, "units_sold": p.units_sold,
                    "revenue": p.revenue, "royalties": p.royalties, "contract": p.contract, "contract_income": p.contract_income,
                    "launched_year": p.launched_year})
         })
@@ -797,6 +798,24 @@ async fn ventures(State(app): State<App>) -> R {
     Json(w.ventures_json())
 }
 
+#[derive(Deserialize)]
+struct RedoEstate {
+    dead: u64,
+    from: u64,
+    money: f64,
+    #[serde(default)]
+    shares: std::collections::BTreeMap<u64, u64>,
+    business: Option<u64>,
+}
+
+async fn redo_estate(State(app): State<App>, Json(b): Json<RedoEstate>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.redo_estate(b.dead, b.from, b.money, &b.shares, b.business) {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => err(e),
+    }
+}
+
 async fn wealth(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
     Json(w.wealth_json())
@@ -897,7 +916,7 @@ async fn bank(State(app): State<App>) -> R {
     Json(json!({"ok": true, "open": b.open, "savings_rate": SAVINGS_RATE, "base_loan_rate": BASE_LOAN_RATE,
         "deposits": b.total_deposits(), "lent": b.total_lent(), "reserves": b.reserves(), "equity": b.equity,
         "interest_paid": b.interest_paid, "invest_income": b.invest_income, "interest_earned": b.interest_earned, "written_off": b.written_off,
-        "loans_repaid": b.repaid, "loans_rejected": b.rejected, "staff": staff,
+        "loans_repaid": b.repaid, "loans_rejected": b.rejected, "staff": staff, "private_banks": w.pbanks_json(), "children_locked": w.child_trust_json(),
         "savers": savers.iter().map(|(n, v)| json!({"name": n, "balance": v})).collect::<Vec<_>>(),
         "loans": b.loans.iter().map(|l| json!({"borrower": nm(l.borrower), "principal": l.principal, "balance": l.balance, "rate": l.rate,
             "daily": l.daily_payment, "purpose": l.purpose, "missed": l.missed, "taken": l.taken})).collect::<Vec<_>>(),

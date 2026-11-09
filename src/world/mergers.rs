@@ -46,7 +46,8 @@ impl World {
             return;
         }
         let mut markets: BTreeMap<&'static str, Vec<(u64, f64)>> = BTreeMap::new();
-        for b in self.businesses.values().filter(|b| !b.closed) {
+        // Companies Town Hall runs for children neither buy nor get sold.
+        for b in self.businesses.values().filter(|b| !b.closed && !b.founders.is_empty() && !self.civic.business_heirs.contains_key(&b.id)) {
             if let Some(m) = self.market_of(b.id) {
                 markets.entry(m).or_default().push((b.id, self.company_profit(b.id)));
             }
@@ -57,6 +58,17 @@ impl World {
             }
             cos.sort_by(|a, b| b.1.total_cmp(&a.1));
             let (buyer, top) = cos[0];
+            // Fair competition: a company that already makes a big line can't
+            // buy up its rivals.
+            if self.line_size(buyer) >= products::BIG_LINE {
+                let day = (self.year * 365.0).floor() as i64;
+                if day % 180 == 15 {
+                    let bn = self.businesses[&buyer].name.clone();
+                    let lead = self.biz_lead(buyer).unwrap_or(GOD_ID);
+                    self.log("takeover_blocked", lead, None, Some(self.businesses[&buyer].place), format!("Town Hall blocked {bn} from buying out its rivals: it already makes {} products, and Eden wants fair competition.", self.line_size(buyer)), json!({"business": buyer}));
+                }
+                continue;
+            }
             let buyer_founders = self.businesses[&buyer].founders.clone();
             let now = self.year;
             let target = cos.iter().rev().find(|(id, p)| {
@@ -71,6 +83,26 @@ impl World {
             }
             self.acquire(buyer, target, price, market, cos.len() - 1);
         }
+    }
+
+    /// Town Hall, as trustee, sells a company it runs for children to the
+    /// strongest rival in its market. Returns true if sold.
+    pub(super) fn sell_trust_company(&mut self, target: u64) -> bool {
+        let Some(market) = self.market_of(target) else { return false };
+        let listed = self.civic.exchange.listings.get(&target).map(|l| l.price * stock::SHARES as f64).unwrap_or(0.0);
+        let price = self.company_value(target).max(listed).max(1000.0).round();
+        let rivals: Vec<u64> = self
+            .businesses
+            .values()
+            .filter(|b| !b.closed && b.id != target && !b.founders.is_empty() && !self.civic.business_heirs.contains_key(&b.id))
+            .filter(|b| b.founders.iter().any(|f| self.agents.get(f).map(|a| a.alive()).unwrap_or(false)))
+            .filter(|b| self.market_of(b.id) == Some(market))
+            .map(|b| b.id)
+            .collect();
+        let Some(buyer) = rivals.iter().copied().filter(|b| self.takeover_funds(*b) >= price).max_by(|a, b| self.company_profit(*a).total_cmp(&self.company_profit(*b))) else { return false };
+        let left = rivals.len();
+        self.acquire(buyer, target, price, market, left);
+        true
     }
 
     fn acquire(&mut self, buyer: u64, target: u64, price: f64, market: &str, left: usize) {
@@ -90,11 +122,7 @@ impl World {
             }
         }
         if owed > 0.0 {
-            if let Some(d) = self.bank.deposits.get_mut(&lead) {
-                let take = owed.min(d.max(0.0));
-                *d -= take;
-                owed -= take;
-            }
+            owed -= self.take_savings(lead, owed);
         }
         let paid = price - owed;
         self.biz_book(buyer, "takeover", -paid);
@@ -126,6 +154,12 @@ impl World {
         let (bname, bplace) = { let b = &self.businesses[&buyer]; (b.name.clone(), b.place) };
         let t = self.businesses[&target].clone();
         let each = (paid - paid_out).max(0.0) / t.founders.len().max(1) as f64;
+        // A company Town Hall ran for children: what founders would get goes to them.
+        if t.founders.is_empty() {
+            if let Some(hs) = self.civic.business_heirs.get(&target).cloned() {
+                self.pay_heirs(&hs, (paid - paid_out).max(0.0), "takeover payout");
+            }
+        }
 
         // Products and cash move across.
         let mut moved = vec![];
@@ -184,7 +218,8 @@ impl World {
     /// Each market: how many companies, the leader, and recent takeovers.
     pub fn markets_json(&self) -> serde_json::Value {
         let mut markets: BTreeMap<&'static str, Vec<(String, f64)>> = BTreeMap::new();
-        for b in self.businesses.values().filter(|b| !b.closed) {
+        // Companies Town Hall runs for children neither buy nor get sold.
+        for b in self.businesses.values().filter(|b| !b.closed && !b.founders.is_empty() && !self.civic.business_heirs.contains_key(&b.id)) {
             if let Some(m) = self.market_of(b.id) {
                 markets.entry(m).or_default().push((b.name.clone(), self.company_profit(b.id)));
             }

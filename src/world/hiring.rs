@@ -50,7 +50,7 @@ impl World {
             a.money -= from_cash;
         }
         if from_cash < RELOCATION {
-            *self.bank.deposits.entry(owner).or_default() -= RELOCATION - from_cash;
+            self.take_savings(owner, RELOCATION - from_cash);
         }
         self.hire_venture_from_outside(i);
     }

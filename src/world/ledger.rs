@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 /// Lines that are trading income.
 const INCOME: &[&str] = &["product sales", "contracts", "export orders", "trade", "town subsidy"];
 /// Lines that are running costs.
-const COSTS: &[&str] = &["staff wages", "owner pay", "advertising", "annex rent"];
+const COSTS: &[&str] = &["staff wages", "owner pay", "manager pay", "advertising", "annex rent"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Ledger {
@@ -44,6 +44,27 @@ impl World {
             l.month = month;
         }
         l
+    }
+
+    /// The last finished month's operating profit: (month, profit).
+    pub(super) fn biz_last_month(&self, bid: u64) -> Option<(i64, f64)> {
+        let l = self.civic.ledgers.get(&bid)?;
+        let month = (self.year * 12.0).floor() as i64;
+        if l.month != month {
+            // The current record is already a finished month.
+            return Some((l.month, sum(&l.cur, INCOME) + sum(&l.cur, COSTS)));
+        }
+        l.past.last().map(|(m, x)| (*m, sum(x, INCOME) + sum(x, COSTS)))
+    }
+
+    /// What a company took in (sales, contracts, exports) last full month.
+    pub(super) fn biz_last_month_income(&self, bid: u64) -> f64 {
+        let Some(l) = self.civic.ledgers.get(&bid) else { return 0.0 };
+        let month = (self.year * 12.0).floor() as i64;
+        if l.month != month {
+            return sum(&l.cur, INCOME);
+        }
+        l.past.last().map(|(_, x)| sum(x, INCOME)).unwrap_or(0.0)
     }
 
     /// Book money in (+) or out (-) of a company on a named line.

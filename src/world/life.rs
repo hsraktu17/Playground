@@ -102,7 +102,7 @@ impl World {
         let now = self.year;
         // Anniversaries.
         let couples: Vec<((AgentId, AgentId), Bond, f64)> =
-            self.rels.values().filter(|r| matches!(r.bond, Bond::Dating | Bond::Engaged | Bond::Married)).map(|r| ((r.a, r.b), r.bond, r.since_year)).collect();
+            self.rels.values().filter(|r| matches!(r.bond, Bond::Dating | Bond::Engaged | Bond::Married)).filter(|r| self.agents.get(&r.a).map(|a| a.alive()).unwrap_or(false) && self.agents.get(&r.b).map(|a| a.alive()).unwrap_or(false)).map(|r| ((r.a, r.b), r.bond, r.since_year)).collect();
         for ((a, b), bond, since) in couples {
             let (n0, n1) = ((prev_year - since).floor(), (now - since).floor());
             if n1 >= 1.0 && n1 > n0 {
@@ -141,6 +141,8 @@ impl World {
         self.restaurant_day();
         self.psyche_day();
         self.bank_day();
+        self.estates_day();
+        self.lab_staff_day();
         self.town_loan_day();
         self.orphan_research_day();
         self.alimony_day();

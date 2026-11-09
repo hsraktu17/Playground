@@ -148,7 +148,7 @@ impl World {
                 self.book("university fees", FEE);
                 st.unpaid = 0;
             } else if self.savings_of(s) >= FEE {
-                *self.bank.deposits.get_mut(&s).unwrap() -= FEE;
+                self.take_savings(s, FEE);
                 self.book("university fees", FEE);
                 st.unpaid = 0;
             } else {

@@ -186,6 +186,11 @@ impl World {
             self.biz_book(bid, "dividends", pay - given);
             return;
         }
+        if let Some(hs) = self.civic.business_heirs.get(&bid).cloned() {
+            if self.pay_heirs(&hs, pay, "dividends") {
+                return;
+            }
+        }
         let fs = self.businesses.get(&bid).map(|b| b.founders.clone()).unwrap_or_default();
         for f in &fs {
             if let Some(a) = self.agents.get_mut(f) {
@@ -423,7 +428,7 @@ impl World {
                     None
                 };
                 if let Some(o) = buyback {
-                    *self.bank.deposits.entry(o).or_default() -= value;
+                    self.take_savings(o, value);
                     let paid = self.civic.exchange.cost.get(&t).and_then(|c| c.get(b)).copied().unwrap_or(0.0);
                     let avg = paid / *n as f64;
                     self.change_holding(t, *b, -(qty as i64), -avg * qty as f64);

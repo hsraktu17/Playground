@@ -51,6 +51,10 @@ mod mergers;
 mod ventures;
 mod transit;
 mod mill;
+mod pbank;
+mod inherit;
+mod techprod;
+mod labstaff;
 mod psyche;
 mod restaurants;
 mod research;
@@ -186,7 +190,7 @@ pub fn job_base(kind: Option<PlaceKind>) -> f64 {
     match kind {
         Some(PlaceKind::Hospital) => 125.0,
         Some(PlaceKind::Bank) => 110.0,
-        Some(PlaceKind::ResearchLab) => 115.0,
+        Some(PlaceKind::ResearchLab) => 145.0,
         Some(PlaceKind::Office) => 105.0,
         Some(PlaceKind::Workshop) => 100.0,
         Some(PlaceKind::Supermarket) | Some(PlaceKind::Cafe) => 90.0,
@@ -803,6 +807,8 @@ impl World {
         let rehab = self.in_rehab(id).then(|| self.recovery_centre()).flatten();
         let sober_mult = if self.is_sober(id) { 0.3 } else { 1.0 };
         let pub_p = pub_p * sober_mult;
+        // Hobby scientists spend some evenings and weekends at the lab.
+        let hobby_lab = self.lab_day_for(id, weekend, hour as f64).then(|| self.place_of(PlaceKind::ResearchLab));
         let a = self.agents.get_mut(&id).unwrap();
         a.hunger = (a.hunger + 0.35 * hunger_mult * dd).min(1.0);
         a.social = (a.social - 0.15 * dd).max(0.0);
@@ -874,6 +880,8 @@ impl World {
             let w = a.workplace.unwrap();
             let lab = self.places.get(w as usize).map(|p| p.kind == PlaceKind::ResearchLab).unwrap_or(false);
             (w, if lab { Activity::Researching } else { Activity::Working })
+        } else if let Some(l) = hobby_lab.filter(|_| a.energy > 0.35 && a.health > 0.5) {
+            (l, Activity::Researching)
         } else if let Some(p) = plan {
             (p, Activity::Socializing)
         } else if let Some(r) = dine_at.filter(|_| (18.0..21.0).contains(&hour)) {
@@ -904,7 +912,8 @@ impl World {
             Activity::Eating => a.hunger = (a.hunger - 0.5).max(0.0),
             Activity::Working | Activity::Researching => {
                 a.energy = (a.energy - 0.4 * fatigue_mult * bike * dd).max(0.0);
-                let wage = if a.business.is_some() { 0.0 } else { job_pay(job_kind, a) * career::rank_pay_mult(a.job_rank) * wage_mult * degree };
+                // Hobby research is unpaid.
+                let wage = if a.business.is_some() || (next_act == Activity::Researching && a.workplace != Some(next_place)) { 0.0 } else { job_pay(job_kind, a) * career::rank_pay_mult(a.job_rank) * wage_mult * degree };
                 a.earn("wages", wage * dd as f64);
             }
             Activity::Socializing | Activity::Strolling | Activity::Playing => {
@@ -970,6 +979,8 @@ impl World {
         let mut mourners: Vec<AgentId> = children.into_iter().chain(parents).collect();
         mourners.extend(spouse);
         mourners.extend(partner);
+        mourners.sort();
+        mourners.dedup();
         for m in mourners {
             if let Some(x) = self.agents.get_mut(&m) {
                 if x.alive() {
@@ -982,6 +993,8 @@ impl World {
                 }
             }
         }
+        self.settle_estate(id);
+        self.end_dead_romances();
         if let Some(b) = self.agents.get(&id).and_then(|a| a.business) {
             if let Some(bz) = self.businesses.get_mut(&b) {
                 bz.founders.retain(|f| *f != id);
@@ -1164,6 +1177,10 @@ impl World {
         if founders.iter().any(|f| self.agents.get(f).map(|a| a.business.is_some() || !a.is_adult() || year - a.last_business_closed < 3.0).unwrap_or(true)) {
             return;
         }
+        // A manager Town Hall appointed keeps that job instead.
+        if founders.iter().any(|f| self.civic.business_managers.values().any(|m| m == f)) {
+            return;
+        }
         // Teachers stay at the school rather than leave to start a business.
         if founders.iter().any(|f| self.is_teacher(*f) || self.venture_keeps(*f)) {
             return;
@@ -1199,7 +1216,11 @@ impl World {
             let b = self.businesses[&id].clone();
             let founders: Vec<Agent> = b.founders.iter().filter_map(|f| self.agents.get(f)).filter(|a| a.status == Status::Alive).cloned().collect();
             if founders.is_empty() {
-                self.close_business(id, "all founders are gone");
+                // Run by Town Hall for child heirs: it stays open.
+                let held = self.civic.business_heirs.get(&id).map(|h| h.iter().any(|x| self.agents.get(x).map(|a| a.alive()).unwrap_or(false))).unwrap_or(false);
+                if !held {
+                    self.close_business(id, "all founders are gone");
+                }
                 continue;
             }
             if self.is_product_business(id) {
@@ -1391,7 +1412,7 @@ impl World {
             health = a.health,
             hunger = a.hunger,
             other_persona = o.persona(),
-            heart = format!("{}{}{}", self.heart_lines(me, other), self.life_lines(me), format!("{}{}{}", self.psyche_lines(me), self.bank_lines(me), format!("{}{}{}{}", self.alimony_lines(me), self.market_lines(me), self.custody_lines(me), format!("{}{}{}{}", self.court_lines(me), self.politics_lines(me), self.education_lines(me), format!("{}{}{}", self.rehab_lines(me), self.stock_lines(me), format!("{}{}", self.car_lines(me), self.transit_lines(me))))))),
+            heart = format!("{}{}{}", self.heart_lines(me, other), self.life_lines(me), format!("{}{}{}", self.psyche_lines(me), self.bank_lines(me), format!("{}{}{}{}", self.alimony_lines(me), self.market_lines(me), self.custody_lines(me), format!("{}{}{}{}", self.court_lines(me), self.politics_lines(me), self.education_lines(me), format!("{}{}{}", self.rehab_lines(me), self.stock_lines(me), format!("{}{}{}", self.car_lines(me), self.transit_lines(me), self.tech_lines(me))))))),
             carrying = {
                 let c = self.carrying(me);
                 if c.is_empty() { String::new() } else { format!("You are carrying: {}.\n", c.join(", ")) }

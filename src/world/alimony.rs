@@ -143,7 +143,7 @@ impl World {
                 self.agents.get_mut(&o.payer).unwrap().money -= due;
                 due
             } else if saved >= due {
-                *self.bank.deposits.get_mut(&o.payer).unwrap() -= due;
+                self.take_savings(o.payer, due);
                 due
             } else {
                 let part = (cash - 10.0).max(0.0);

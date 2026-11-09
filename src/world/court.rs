@@ -241,7 +241,7 @@ impl World {
         let rest = amount - from_cash;
         let saved = self.savings_of(id).min(rest).max(0.0);
         if saved > 0.0 {
-            *self.bank.deposits.get_mut(&id).unwrap() -= saved;
+            self.take_savings(id, saved);
         }
         from_cash + saved
     }

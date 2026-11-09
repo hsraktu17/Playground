@@ -107,7 +107,7 @@ impl World {
     }
 
     pub fn savings_of(&self, id: AgentId) -> f64 {
-        self.bank.deposits.get(&id).copied().unwrap_or(0.0)
+        self.bank.deposits.get(&id).copied().unwrap_or(0.0) + self.private_savings_of(id)
     }
 
     pub fn debt_of(&self, id: AgentId) -> f64 {
@@ -267,9 +267,7 @@ impl World {
             // Running low: withdraw savings first.
             if money < 60.0 && saved > 0.0 {
                 let amt = saved.min(300.0 + rand::random::<f64>() * 200.0);
-                if let Some(v) = self.bank.deposits.get_mut(&id) {
-                    *v -= amt;
-                }
+                let amt = self.take_savings(id, amt);
                 if let Some(a) = self.agents.get_mut(&id) {
                     a.money += amt;
                 }
@@ -306,7 +304,7 @@ impl World {
                 self.agents.get_mut(&l.borrower).unwrap().money -= pay;
                 true
             } else if savings >= pay {
-                *self.bank.deposits.get_mut(&l.borrower).unwrap() -= pay;
+                self.take_savings(l.borrower, pay);
                 true
             } else {
                 false
