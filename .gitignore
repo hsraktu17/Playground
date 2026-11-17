@@ -3,3 +3,5 @@ target/
 *.db-wal
 *.db-shm
 .brain-cwd/
+node_modules/
+dist/

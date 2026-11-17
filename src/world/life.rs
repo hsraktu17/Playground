@@ -140,6 +140,7 @@ impl World {
         self.job_hunt_day();
         self.restaurant_day();
         self.psyche_day();
+        self.jealousy_day();
         self.bank_day();
         self.estates_day();
         self.lab_staff_day();
@@ -150,6 +151,7 @@ impl World {
         self.custody_day();
         self.court_day();
         self.police_day();
+        self.utilities_day();
         self.education_day();
         self.school_day();
         self.tech_lab_day();
@@ -162,6 +164,7 @@ impl World {
         self.stock_day();
         self.mill_day();
         self.transit_day();
+        self.mountains_day();
         self.politics_day();
         self.civic.tonight.clear();
     }

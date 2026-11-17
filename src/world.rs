@@ -15,6 +15,9 @@ mod alimony;
 mod bank;
 mod career;
 mod civic;
+mod partyfound;
+mod railway;
+mod mountains;
 mod court;
 mod custody;
 mod emotion;
@@ -34,6 +37,7 @@ mod finance;
 mod stake;
 mod perks;
 mod cars;
+mod carmakers;
 mod estate;
 mod investors;
 mod land;
@@ -49,6 +53,12 @@ pub use school::letter as school_letter;
 mod stock;
 mod mergers;
 mod ventures;
+mod vops;
+mod airportbuy;
+mod airportplan;
+mod techmerge;
+mod esop;
+mod jealousy;
 mod transit;
 mod mill;
 mod pbank;
@@ -59,6 +69,9 @@ mod psyche;
 mod restaurants;
 mod research;
 mod shopping;
+mod utilities;
+mod services;
+mod landprice;
 pub use emotion::emoji;
 pub use career::rank_pay_mult;
 pub use products::Product;
@@ -411,6 +424,7 @@ impl World {
         self.karma_for(kind, actor, target, &data);
         self.civic_react(kind, actor);
         self.grudge_for(kind, actor, target, &data);
+        self.jealousy_react(kind, actor, target, &data);
         self.court_react(kind, actor, target, &data);
     }
 
@@ -573,6 +587,7 @@ impl World {
             talents: BTreeMap::new(),
             last_meal_out: -1,
             grudges: BTreeMap::new(),
+            jealousy: BTreeMap::new(),
             crisis_until: -1.0,
             had_crisis: false,
             pcod: None,
@@ -1208,6 +1223,9 @@ impl World {
         self.log("business_founded", founders[0], founders.get(1).copied(), Some(place_id), format!("{} founded {name}: {idea}{}", names.join(" & "), if grant > 0.0 { format!(" (with a ${grant:.0} town grant)") } else { String::new() }), serde_json::json!({"business_id": id, "funds": funds, "grant": grant}));
         let _ = self.db.send(DbMsg::Business(b.clone()));
         self.businesses.insert(id, b);
+        if self.civic.land.opened {
+            self.site_business(place_id, id);
+        }
     }
 
     fn run_businesses(&mut self, dd: f32) {

@@ -56,7 +56,7 @@ impl World {
     pub(super) fn revive_young_sites(&mut self) {
         for i in 0..self.civic.ventures.list.len() {
             let v = &self.civic.ventures.list[i];
-            if v.stage != Stage::Abandoned || v.young_grant > 0.0 || v.spent / v.cost < REVIVE_FROM {
+            if v.stage != Stage::Abandoned || v.merged_into.is_some() || v.young_grant > 0.0 || v.spent / v.cost < REVIVE_FROM {
                 continue;
             }
             if !self.young_founder_grant(i) {

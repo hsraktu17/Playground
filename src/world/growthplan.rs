@@ -46,6 +46,20 @@ pub struct GrowthPlan {
     /// The one Fable mind has been invited.
     #[serde(default)]
     pub fable_invited: bool,
+    /// Borrowed money set aside for the plan (it sits in the treasury).
+    #[serde(default)]
+    pub fund: f64,
+    /// What Town Hall still owes the bank for the plan.
+    #[serde(default)]
+    pub loan_balance: f64,
+    #[serde(default)]
+    pub loan_borrowed: f64,
+    #[serde(default)]
+    pub loan_daily: f64,
+    #[serde(default)]
+    pub loan_last_draw: f64,
+    #[serde(default)]
+    pub loan_missed: u32,
 }
 
 /// The treasury never goes below this because of the plan.
@@ -53,6 +67,17 @@ const RESERVE: f64 = 150_000.0;
 /// Share of the treasury above the reserve spent each day.
 const DAILY_SHARE: f64 = 0.004;
 const DAILY_CAP: f64 = 6_000.0;
+/// The growth loan: Town Hall borrows from Eden Savings Bank to fund the plan.
+const LOAN_DRAW: f64 = 60_000.0;
+/// Borrow again when the plan's fund falls below this.
+const LOAN_REFILL_BELOW: f64 = 15_000.0;
+/// The most Town Hall may owe the bank for the plan.
+const LOAN_CAP: f64 = 500_000.0;
+const LOAN_RATE: f64 = 0.05;
+/// Growth loans are repaid over ten years.
+const LOAN_TERM_DAYS: f64 = 3650.0;
+/// The plan spends at most this much of its borrowed fund a day.
+const FUND_DAILY: f64 = 1_500.0;
 pub const BABY_BONUS: f64 = 2_000.0;
 const HOME_COST: f64 = 20_000.0;
 const TEACHER_BONUS: f64 = 30.0; // per teacher per day
@@ -82,15 +107,95 @@ impl World {
 
     /// How much the plan can spend today.
     fn plan_budget(&self) -> f64 {
-        if !self.plan_on() || self.austerity() {
+        if !self.plan_on() {
             return 0.0;
         }
-        ((self.civic.treasury - RESERVE).max(0.0) * DAILY_SHARE).min(DAILY_CAP)
+        let fund = self.plan_fund_today();
+        if self.austerity() {
+            return fund;
+        }
+        let own = self.civic.treasury - self.civic.growth_plan.fund;
+        (((own - RESERVE).max(0.0) * DAILY_SHARE) + fund).min(DAILY_CAP)
+    }
+
+    /// Today's draw on the borrowed fund.
+    fn plan_fund_today(&self) -> f64 {
+        self.civic.growth_plan.fund.min(FUND_DAILY).min(self.civic.treasury.max(0.0))
+    }
+
+    /// The plan has money to spend: a treasury above the reserve, or a bank loan.
+    fn plan_funded(&self) -> bool {
+        self.plan_on() && (self.civic.treasury - self.civic.growth_plan.fund > RESERVE || self.civic.growth_plan.fund >= 1_000.0)
     }
 
     /// Research benches work this much faster while the plan funds them.
     pub(super) fn plan_research_mult(&self) -> f32 {
-        if self.plan_on() && self.civic.treasury > RESERVE { 1.6 } else { 1.0 }
+        if self.plan_funded() { 1.6 } else { 1.0 }
+    }
+
+    /// Once a day: repay the growth loan, and borrow more when the plan's
+    /// fund runs low and the treasury can't pay for the plan itself.
+    fn plan_loan_day(&mut self) {
+        let place = self.bank_place();
+        let mayor = self.civic.mayor.unwrap_or(GOD_ID);
+        // Borrowed money is in the treasury; if town bills ate it, it's gone.
+        let t = self.civic.treasury.max(0.0);
+        let gp = &mut self.civic.growth_plan;
+        gp.fund = gp.fund.min(t);
+        // Repay.
+        if gp.loan_balance > 0.0 {
+            let interest = gp.loan_balance * LOAN_RATE / 365.0;
+            let due = gp.loan_daily.min(gp.loan_balance + interest);
+            if self.civic.treasury - self.civic.growth_plan.fund >= due + 200.0 {
+                self.book("growth loan repayment", -due);
+                let gp = &mut self.civic.growth_plan;
+                gp.loan_balance = (gp.loan_balance + interest - due).max(0.0);
+                gp.loan_missed = 0;
+                self.bank.equity += interest;
+                self.bank.interest_earned += interest;
+                if self.civic.growth_plan.loan_balance < 1.0 {
+                    let b = self.civic.growth_plan.loan_borrowed;
+                    self.civic.growth_plan.loan_balance = 0.0;
+                    self.log("plan_loan_repaid", mayor, None, place, format!("Town Hall paid off the Growth Plan loan from Eden Savings Bank (${b:.0} borrowed in all)."), json!({"borrowed": b}));
+                }
+            } else {
+                let gp = &mut self.civic.growth_plan;
+                gp.loan_balance += interest;
+                gp.loan_missed += 1;
+                if gp.loan_missed % 30 == 0 {
+                    let bal = gp.loan_balance;
+                    self.log("plan_loan_missed", mayor, None, place, format!("Town Hall is behind on the Growth Plan loan: ${bal:.0} owed to Eden Savings Bank."), json!({"balance": bal}));
+                }
+            }
+        }
+        // Borrow.
+        let gp = &self.civic.growth_plan;
+        let own = self.civic.treasury - gp.fund;
+        if !gp.active || !self.bank.open || gp.fund >= LOAN_REFILL_BELOW || own > RESERVE + 20_000.0 || self.year - gp.loan_last_draw < 30.0 / 365.0 || gp.loan_missed > 0 {
+            return;
+        }
+        let amount = LOAN_DRAW.min(LOAN_CAP - gp.loan_balance).min(self.bank.reserves() * 0.1).floor();
+        if amount < 5_000.0 {
+            return;
+        }
+        self.book("growth loan", amount);
+        let year = self.year;
+        let gp = &mut self.civic.growth_plan;
+        gp.fund += amount;
+        gp.loan_balance += amount;
+        gp.loan_borrowed += amount;
+        gp.loan_last_draw = year;
+        gp.loan_daily = gp.loan_balance * (1.0 + LOAN_RATE * LOAN_TERM_DAYS / 365.0 / 2.0) / LOAN_TERM_DAYS;
+        let (bal, daily) = (gp.loan_balance, gp.loan_daily);
+        let who = self.civic.mayor.map(|m| format!("Mayor {}", self.name(m))).unwrap_or_else(|| "Town Hall".into());
+        self.log(
+            "plan_loan",
+            mayor,
+            None,
+            place,
+            format!("{who} borrowed ${amount:.0} from Eden Savings Bank for the Growth Plan — research, homes, families and newcomers. Town Hall owes ${bal:.0} on it at {:.0}%, repaying ${daily:.0} a day over ten years.", LOAN_RATE * 100.0),
+            json!({"amount": amount, "balance": bal, "daily": daily}),
+        );
     }
 
     fn plan_spend(&mut self, line: &str, amount: f64) {
@@ -102,10 +207,14 @@ impl World {
     }
 
     pub(super) fn growth_plan_day(&mut self) {
+        self.plan_loan_day();
         let budget = self.plan_budget();
         if budget < 50.0 {
             return;
         }
+        // Today's share of the borrowed fund is released for spending.
+        let from_fund = self.plan_fund_today();
+        self.civic.growth_plan.fund -= from_fund;
         let (research, city, family, youth) = (budget * 0.35, budget * 0.3, budget * 0.2, budget * 0.15);
         self.invite_youth(youth);
 
@@ -331,7 +440,7 @@ impl World {
             return;
         }
         self.civic.growth_plan.births_since += 1;
-        if self.civic.treasury < RESERVE {
+        if !self.plan_funded() {
             return;
         }
         self.plan_spend("baby bonus", BABY_BONUS);
@@ -487,6 +596,7 @@ impl World {
             "births_since": p.births_since, "baby_bonuses": p.baby_bonuses, "homes_built": p.homes_built,
             "housing_fund": p.housing_fund, "youth_invited": p.youth_invited, "youth_fund": p.youth_fund, "spent": p.spent, "spent_total": p.spent.values().sum::<f64>(),
             "budget_today": self.plan_budget(), "reserve": RESERVE,
+            "loan": json!({"fund": p.fund, "owed": p.loan_balance, "borrowed": p.loan_borrowed, "daily_repayment": p.loan_daily, "rate": LOAN_RATE, "cap": LOAN_CAP, "missed_days": p.loan_missed}),
             "lab_ai_calls_this_month": self.civic.lab_ai.iter().filter(|(_, m)| **m == (self.year * 12.0).floor() as i64).map(|(k, _)| k.clone()).collect::<Vec<_>>(),
         })
     }

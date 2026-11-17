@@ -30,7 +30,7 @@ impl World {
     /// husband or wife, then their children (oldest first), then their
     /// parents, then their brothers and sisters. A boyfriend or girlfriend
     /// inherits only when there is no family at all.
-    fn heirs_of(&self, id: AgentId) -> Vec<AgentId> {
+    pub(super) fn heirs_of(&self, id: AgentId) -> Vec<AgentId> {
         let Some(a) = self.agents.get(&id) else { return vec![] };
         let alive = |x: &AgentId| self.agents.get(x).map(|p| p.alive()).unwrap_or(false);
         if let Some(s) = a.spouse.filter(alive) {

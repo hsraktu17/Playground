@@ -215,14 +215,7 @@ impl World {
         }
         // The company's own device, free, for anyone who hasn't got the latest.
         if has("Free device") {
-            if let Some(t) = self.civic.tech.get_mut(&v.id) {
-                let g = t.generation;
-                for s in &v.staff {
-                    if t.owners.get(s).map(|x| *x < g).unwrap_or(true) {
-                        t.owners.insert(*s, g);
-                    }
-                }
-            }
+            self.tech_staff_devices(v.id, &v.staff);
         }
         for s in v.staff.clone() {
             let Some(a) = self.agents.get(&s) else { continue };

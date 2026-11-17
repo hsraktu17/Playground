@@ -16,6 +16,36 @@ impl World {
         if let Some(r) = self.venture_role(id) {
             return r;
         }
+        if n == "Danube River Cruise" {
+            return "cruise";
+        }
+        if n == "Royal Palace" {
+            return "palace";
+        }
+        if n == super::utilities::POWER_STATION {
+            return "power";
+        }
+        if n == super::utilities::WATERWORKS {
+            return "water";
+        }
+        if n == super::utilities::SEWAGE_WORKS {
+            return "sewer";
+        }
+        if n == super::services::WASTE_DEPOT {
+            return "waste";
+        }
+        if n == super::services::FIRE_STATION {
+            return "fire";
+        }
+        if n == super::railway::RAIL_STATION {
+            return "railway";
+        }
+        if n == super::mountains::TRAIL_HUT {
+            return "hut";
+        }
+        if let Some(d) = super::mountains::DESTINATIONS.iter().find(|d| d.1 == n) {
+            return d.0;
+        }
         match p.kind {
             PlaceKind::Home => "home",
             PlaceKind::Supermarket => "shop",
@@ -108,8 +138,41 @@ impl World {
             "bank" => (format!("{} saved", short(self.bank.deposits.values().sum::<f64>())), 0, Some(self.bank.deposits.values().sum::<f64>())),
             "exchange" => (format!("{} listed", self.civic.exchange.listings.len()), 0, None),
             "depot" => (format!("{} buses", self.civic.transit.buses), 0, None),
+            "water" => {
+                let u = &self.civic.utilities.water;
+                (if u.dark.is_empty() { format!("pumping {:.0}", u.served) } else { "dry taps".to_string() }, 0, None)
+            }
+            "sewer" => {
+                let s = &self.civic.utilities.sewer;
+                (if s.overflow > 0.0 { "overflowing".to_string() } else { format!("treating {:.0}", s.load) }, 0, None)
+            }
+            "waste" => {
+                let w = &self.civic.utilities.waste;
+                (if w.board.dark.is_empty() { format!("collecting {:.0} · tip {:.0}% full", w.board.served, w.landfill * 100.0) } else { "missing rounds".to_string() }, 0, None)
+            }
+            "fire" => {
+                let f = &self.civic.utilities.fire;
+                (format!("{} fires · {} saved", f.fires, f.saved), 0, None)
+            }
+            "power" => {
+                let u = &self.civic.utilities.power;
+                let supply = u.capacity * (0.55 + 0.45 * u.condition.clamp(0.0, 1.0));
+                (if u.dark.is_empty() { format!("load {:.0}%", if supply > 0.0 { 100.0 * u.demand / supply } else { 0.0 }) } else { "blackout".to_string() }, 0, None)
+            }
             "metro" => (format!("{} riders today", self.civic.transit.riders_today.1), 0, None),
-            "airport" => (format!("{} passengers", self.civic.ventures.list.iter().find(|v| v.place == Some(id)).map(|v| v.passengers).unwrap_or(0)), 0, None),
+            "hut" => {
+                let m = &self.civic.mountains;
+                (format!("{} hiking today", m.hikers_today.values().sum::<u32>()), 0, None)
+            }
+            "cablecar" | "baths" | "ski" | "market" | "museum" => {
+                let d = self.civic.mountains.destinations.iter().find(|d| d.name == self.places[id as usize].name);
+                (d.map(|d| if d.stage == "open" { format!("{} visitors · {} locals", d.visitors_today, d.locals_today) } else { format!("{:.0}% built", 100.0 * (d.spent / d.cost).min(1.0)) }).unwrap_or_default(), 0, None)
+            }
+            "railway" => {
+                let r = &self.civic.transit.rail;
+                (if r.stage == "open" { format!("{} trains · {} visitors{}", r.trains_today, r.visitors_today, if r.delayed_today > 0 { format!(" · {} late", r.delayed_today) } else { String::new() }) } else { format!("{:.0}% built", 100.0 * (r.spent / 90_000.0).min(1.0)) }, 0, None)
+            }
+            "airport" => (self.civic.ventures.list.iter().find(|v| v.place == Some(id)).map(|v| if v.passengers > 0 || v.visitors == 0 { format!("{} passengers", v.passengers) } else { format!("{} travellers", v.visitors) }).unwrap_or_default(), 0, None),
             "construction" => (self.site_json(id).map(|s| format!("{:.0}% · {} builders", s["built_pct"].as_f64().unwrap_or(0.0) * 100.0, s["builders"].as_array().map(|b| b.len()).unwrap_or(0))).unwrap_or_default(), 0, None),
             "hotel" | "attraction" | "factory" | "store" | "transit" | "venture" => (format!("{} visitors", self.civic.ventures.list.iter().find(|v| v.place == Some(id)).map(|v| v.visitors).unwrap_or(0)), 0, None),
             "tech_works" => (format!("staff of {}", self.civic.ventures.list.iter().find(|v| v.place == Some(id)).map(|v| v.staff.len()).unwrap_or(0)), 0, None),

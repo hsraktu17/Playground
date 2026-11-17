@@ -53,8 +53,16 @@ pub fn is_revenue(what: &str) -> bool {
     matches!(what, "repeal:tax_cut" | "repeal:business_grants" | "repeal:child_benefit" | "pass:profit_tax" | "pass:tax_rise")
 }
 
-/// How each party feels about each law: +1 for, -1 against, 0 open.
-fn stance(party: &str, law: &str) -> f64 {
+/// How a party of this focus feels about each law: +1 for, -1 against, 0 open.
+/// The four founding parties are "business", "parks", "festivals" and "science".
+pub(super) fn focus_stance(focus: &str, law: &str) -> f64 {
+    let party = match focus {
+        "business" => "Merchants' Guild",
+        "parks" => "Green Commons",
+        "festivals" => "Lantern Party",
+        "science" => "Progress League",
+        _ => return super::partyfound::new_focus_stance(focus, law),
+    };
     match (party, law) {
         ("Merchants' Guild", "business_grants" | "tax_cut") => 1.0,
         ("Merchants' Guild", "rent_cap" | "child_benefit") => -1.0,
@@ -114,6 +122,13 @@ pub struct Politics {
     pub alliance: Option<(AgentId, Vec<String>)>,
     #[serde(default)]
     pub party_of: BTreeMap<AgentId, String>,
+    /// Every party Eden has had: the four it started with, and any its people
+    /// founded since (partyfound.rs). Empty until first read; then seeded.
+    #[serde(default)]
+    pub parties: Vec<super::partyfound::Party>,
+    /// When someone last founded (or tried to found) a party.
+    #[serde(default)]
+    pub last_party_try: f64,
     #[serde(default)]
     pub council: Vec<AgentId>,
     #[serde(default)]
@@ -161,56 +176,66 @@ impl World {
         self.civic.politics.laws.contains_key(k)
     }
 
-    fn party_fit(&self, a: &Agent, party: &str) -> f64 {
+    /// How well a party suits someone: its cause, plus (for a party a
+    /// resident founded) how they feel about its founder.
+    pub(super) fn party_fit(&self, a: &Agent, party: &str) -> f64 {
+        let Some(pt) = self.party(party) else { return 0.0 };
+        let founder = pt.founder.filter(|f| *f != a.id && self.agents.get(f).is_some_and(|x| x.alive())).map(|f| 0.35 * self.rels.get(&key(a.id, f)).map(|r| r.affinity as f64).unwrap_or(0.0)).unwrap_or(0.0);
+        let own = if pt.founder == Some(a.id) { 1.0 } else { 0.0 };
+        self.focus_fit(a, &pt.focus.clone()) + founder + own
+    }
+
+    /// How much a cause speaks to someone.
+    pub(super) fn focus_fit(&self, a: &Agent, focus: &str) -> f64 {
         let t = &a.traits;
-        match party {
+        match focus {
             // Owners and the well-off.
-            "Merchants' Guild" => 0.5 * t.conscientiousness as f64 + if a.business.is_some() || !self.owned_by(a.id).is_empty() { 0.4 } else { 0.0 } + (a.money / 20000.0).min(0.3),
+            "business" => 0.5 * t.conscientiousness as f64 + if a.business.is_some() || !self.owned_by(a.id).is_empty() { 0.4 } else { 0.0 } + (a.money / 20000.0).min(0.3),
             // Carers and those who are struggling: wages, rent, a fair share.
-            "Green Commons" => {
+            "parks" => {
                 let poor = if a.money < 500.0 || a.workplace.is_none() { 0.3 } else if a.money < 2000.0 { 0.15 } else { 0.0 };
                 let parent = if a.children.is_empty() { 0.0 } else { 0.1 };
                 0.6 * t.agreeableness as f64 + 0.3 * (1.0 - t.neuroticism as f64) + if a.backstory.to_lowercase().contains("garden") { 0.3 } else { 0.0 } + poor + parent
             }
             // The young and the sociable.
-            "Lantern Party" => 0.7 * t.extraversion as f64 + 0.2 * (1.0 - t.conscientiousness as f64) + if a.age_years < 30.0 { 0.25 } else { 0.0 },
+            "festivals" => 0.7 * t.extraversion as f64 + 0.2 * (1.0 - t.conscientiousness as f64) + if a.age_years < 30.0 { 0.25 } else { 0.0 },
             // Researchers, students and graduates.
-            "Progress League" => {
+            "science" => {
                 let schooled = if self.is_student(a.id) || self.civic.degrees.contains_key(&a.id) { 0.3 } else { 0.0 };
                 0.6 * t.openness as f64 + if self.is_researcher(a.id) { 0.35 } else { 0.0 } + schooled
             }
-            _ => 0.0,
+            other => self.new_focus_fit(a, other),
         }
     }
 
-    fn best_party(&self, a: &Agent) -> (&'static str, f64) {
-        PARTIES.iter().map(|p| (p.0, self.party_fit(a, p.0))).max_by(|x, y| x.1.total_cmp(&y.1)).unwrap()
+    fn best_party(&self, a: &Agent) -> (String, f64) {
+        self.party_names().into_iter().map(|p| { let f = self.party_fit(a, &p); (p, f) }).max_by(|x, y| x.1.total_cmp(&y.1)).unwrap_or_default()
     }
 
     /// Fit as it feels today: big parties feel crowded and a governing
     /// party with a bad record puts people off; small ones feel like
     /// they could use you.
-    fn live_fit(&self, a: &Agent, party: &str, sizes: &BTreeMap<&str, usize>) -> f64 {
+    fn live_fit(&self, a: &Agent, party: &str, sizes: &BTreeMap<String, usize>) -> f64 {
         let total = sizes.values().sum::<usize>().max(1) as f64;
         let share = *sizes.get(party).unwrap_or(&0) as f64 / total;
-        let crowd = -0.6 * (share - 1.0 / PARTIES.len() as f64);
+        let crowd = -0.6 * (share - 1.0 / sizes.len().max(1) as f64);
         let ruling = self.civic.mayor.and_then(|m| self.party_of(m)).is_some_and(|p| p == party);
         let record = if ruling { -0.3 * self.record_badness() } else { 0.0 };
         self.party_fit(a, party) + crowd + record
     }
 
-    fn party_members(&self, party: &str) -> Vec<AgentId> {
+    pub(super) fn party_members(&self, party: &str) -> Vec<AgentId> {
         self.civic.politics.party_of.iter().filter(|(id, p)| p.as_str() == party && self.agents.get(id).map(|a| a.alive()).unwrap_or(false)).map(|(id, _)| *id).collect()
     }
 
-    fn party_leader(&self, party: &str) -> Option<AgentId> {
+    pub(super) fn party_leader(&self, party: &str) -> Option<AgentId> {
         self.party_members(party)
             .into_iter()
             .filter(|id| self.agents[id].age_years >= 21.0 && !self.in_jail(*id) && !self.is_judge(*id))
             .max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b)))
     }
 
-    fn political_pull(&self, id: AgentId) -> f64 {
+    pub(super) fn political_pull(&self, id: AgentId) -> f64 {
         let a = &self.agents[&id];
         self.influence(id) * 0.15 + a.traits.extraversion as f64 + a.karma as f64 * 0.3 + if a.backstory.to_lowercase().contains("ambitious") { 0.5 } else { 0.0 }
     }
@@ -230,7 +255,7 @@ impl World {
         let regard = (self.rels.get(&key(v, m)).map(|r| r.affinity as f64).unwrap_or(0.0) + 1.0) / 2.0;
         let laws = match self.party_of(v) {
             Some(p) => {
-                let s: f64 = self.civic.politics.laws.keys().map(|l| stance(p, l)).sum();
+                let s: f64 = self.civic.politics.laws.keys().map(|l| self.stance(p, l)).sum();
                 (0.5 + 0.2 * s).clamp(0.0, 1.0)
             }
             None => 0.5,
@@ -245,22 +270,27 @@ impl World {
     // ---------- parties ----------
 
     fn parties_day(&mut self) {
+        self.seed_parties();
         let adults: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult()).map(|a| a.id).collect();
         let first = !self.civic.politics.seeded;
         self.civic.politics.seeded = true;
-        let sizes: BTreeMap<&str, usize> = PARTIES.iter().map(|p| (p.0, self.party_members(p.0).len())).collect();
+        let names = self.party_names();
+        let sizes: BTreeMap<String, usize> = names.iter().map(|p| (p.clone(), self.party_members(p).len())).collect();
         for id in adults {
             let a = &self.agents[&id];
             let (best, fit) = if first {
                 self.best_party(a)
             } else {
-                PARTIES.iter().map(|p| (p.0, self.live_fit(a, p.0, &sizes))).max_by(|x, y| x.1.total_cmp(&y.1)).unwrap()
+                names.iter().map(|p| (p.clone(), self.live_fit(a, p, &sizes))).max_by(|x, y| x.1.total_cmp(&y.1)).unwrap_or_default()
             };
+            if best.is_empty() {
+                continue;
+            }
             match self.party_of(id).map(String::from) {
                 None => {
                     let p = if first { 0.75 } else { 0.01 };
                     if fit > 0.45 && chance(p) {
-                        self.civic.politics.party_of.insert(id, best.to_string());
+                        self.civic.politics.party_of.insert(id, best.clone());
                         if !first {
                             let n = self.name(id);
                             self.log("party_joined", id, None, Some(self.town_hall()), format!("{n} joined the {best}."), json!({"party": best}));
@@ -273,7 +303,7 @@ impl World {
                     let mine = self.live_fit(a, &cur, &sizes);
                     let unhappy = a.mood < 0.35 || mine + 0.15 < fit;
                     if cur != best && ((unhappy && chance(0.002)) || (mine < fit && chance(0.0004))) {
-                        self.civic.politics.party_of.insert(id, best.to_string());
+                        self.civic.politics.party_of.insert(id, best.clone());
                         let n = self.name(id);
                         self.log("party_switch", id, None, Some(self.town_hall()), format!("{n} left the {cur} for the {best}."), json!({"from": cur, "to": best}));
                     }
@@ -282,9 +312,11 @@ impl World {
         }
         if !first {
             self.ruling_defections();
+            self.found_party_day();
+            self.dissolve_parties_day();
         }
         if first {
-            let counts: Vec<String> = PARTIES.iter().map(|p| format!("{} {}", p.0, self.party_members(p.0).len())).collect();
+            let counts: Vec<String> = self.party_names().iter().map(|p| format!("{} {}", p, self.party_members(p).len())).collect();
             self.log("parties_formed", GOD_ID, None, Some(self.town_hall()), format!("Eden's politics take shape: {}.", counts.join(", ")), json!({}));
         }
         self.civic.politics.party_of.retain(|id, _| self.agents.get(id).map(|a| a.alive()).unwrap_or(false));
@@ -318,7 +350,7 @@ impl World {
             if !chance(0.0015 * bad * care * (1.0 + hurting) * stake) {
                 continue;
             }
-            let next = PARTIES.iter().filter(|p| p.0 != rp).map(|p| (p.0, self.party_fit(a, p.0))).max_by(|x, y| x.1.total_cmp(&y.1));
+            let next = self.party_names().into_iter().filter(|p| *p != rp).map(|p| { let f = self.party_fit(a, &p); (p, f) }).max_by(|x, y| x.1.total_cmp(&y.1));
             let n = a.name.clone();
             let lost = self.treasury_lost() * 100.0;
             let why = if lost >= 5.0 { format!("the treasury has lost {lost:.0}% under Mayor {}", self.name(m)) } else { "the town's books keep getting worse".to_string() };
@@ -341,16 +373,18 @@ impl World {
 
     /// Mayoral nominees: each party's leader (the incumbent keeps their place).
     /// Each party's candidate: its strongest member who is allowed to stand.
-    pub(super) fn party_nominees(&self) -> Vec<(AgentId, &'static str, &'static str)> {
-        PARTIES
+    pub(super) fn party_nominees(&self) -> Vec<(AgentId, String, String)> {
+        self.civic
+            .politics
+            .parties
             .iter()
-            .filter(|p| self.party_members(p.0).len() >= 2)
+            .filter(|p| p.dissolved.is_none() && self.party_members(&p.name).len() >= 2)
             .filter_map(|p| {
-                self.party_members(p.0)
+                self.party_members(&p.name)
                     .into_iter()
                     .filter(|id| self.agents[id].age_years >= 21.0 && !self.in_jail(*id) && !self.is_judge(*id) && !self.civic.police.contains(id) && self.can_run(*id))
                     .max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b)))
-                    .map(|l| (l, p.1, p.2))
+                    .map(|l| (l, p.focus.clone(), p.slogan.clone()))
             })
             .collect()
     }
@@ -441,37 +475,37 @@ impl World {
     /// Seats shared by vote share (D'Hondt), filled by each party's most influential members.
     pub(super) fn elect_council(&mut self) {
         let voters: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult()).map(|a| a.id).collect();
-        let mut votes: BTreeMap<&'static str, f64> = PARTIES.iter().map(|p| (p.0, 0.0)).collect();
+        let mut votes: BTreeMap<String, f64> = self.party_names().into_iter().map(|p| (p, 0.0)).collect();
         for v in &voters {
             let p = match self.party_of(*v) {
-                Some(p) => PARTIES.iter().find(|x| x.0 == p).map(|x| x.0),
+                Some(p) => Some(p.to_string()),
                 None => Some(self.best_party(&self.agents[v]).0),
             };
-            if let Some(p) = p {
-                *votes.get_mut(p).unwrap() += 1.0;
+            if let Some(x) = p.and_then(|p| votes.get_mut(&p)) {
+                *x += 1.0;
             }
         }
-        let mut seats: BTreeMap<&'static str, usize> = BTreeMap::new();
+        let mut seats: BTreeMap<String, usize> = BTreeMap::new();
         let mut taken: Vec<AgentId> = Vec::new();
         for _ in 0..SEATS {
             let pick = votes
                 .iter()
                 .filter(|(p, _)| {
-                    let s = seats.get(*p).copied().unwrap_or(0);
+                    let s = seats.get(p.as_str()).copied().unwrap_or(0);
                     self.party_members(p).iter().filter(|m| !taken.contains(m) && !self.is_official(**m) && !self.in_jail(**m)).count() > 0 && s < SEATS
                 })
                 .max_by(|x, y| (x.1 / (seats.get(x.0).copied().unwrap_or(0) as f64 + 1.0)).total_cmp(&(y.1 / (seats.get(y.0).copied().unwrap_or(0) as f64 + 1.0))))
-                .map(|(p, _)| *p);
+                .map(|(p, _)| p.clone());
             let Some(p) = pick else { break };
-            let member = self.party_members(p).into_iter().filter(|m| !taken.contains(m) && !self.is_official(*m) && !self.in_jail(*m)).max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b)));
+            let member = self.party_members(&p).into_iter().filter(|m| !taken.contains(m) && !self.is_official(*m) && !self.in_jail(*m)).max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b)));
             if let Some(m) = member {
                 taken.push(m);
-                *seats.entry(p).or_default() += 1;
+                *seats.entry(p.clone()).or_default() += 1;
             }
         }
         self.civic.politics.council = taken.clone();
         // The speaker: the leading figure of the biggest bloc.
-        self.civic.politics.speaker = seats.iter().max_by_key(|(_, n)| **n).and_then(|(p, _)| taken.iter().copied().filter(|c| self.party_of(*c) == Some(p)).max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b))));
+        self.civic.politics.speaker = seats.iter().max_by_key(|(_, n)| **n).and_then(|(p, _)| taken.iter().copied().filter(|c| self.party_of(*c) == Some(p.as_str())).max_by(|a, b| self.political_pull(*a).total_cmp(&self.political_pull(*b))));
         let th = self.town_hall();
         let shares: Vec<String> = seats.iter().map(|(p, n)| format!("{p} {n}")).collect();
         let names: Vec<String> = taken.iter().map(|c| self.name(*c)).collect();
@@ -548,7 +582,7 @@ impl World {
         // A law a bloc on the Council hates comes up for repeal now and then,
         // once it has had half a year to work.
         for (l, since) in &self.civic.politics.laws {
-            let hated = council.iter().any(|c| self.party_of(*c).map(|p| stance(p, l) < 0.0).unwrap_or(false));
+            let hated = council.iter().any(|c| self.party_of(*c).map(|p| self.stance(p, l) < 0.0).unwrap_or(false));
             if hated && self.year - since > 0.5 && chance(0.05) {
                 ideas.push(format!("repeal:{l}"));
             }
@@ -593,10 +627,10 @@ impl World {
         let (verb, law) = what.split_once(':').unwrap_or(("pass", ""));
         let sign = if verb == "pass" { 1.0 } else { -1.0 };
         let proposer = council.iter().copied().max_by(|a, b| {
-            let s = |x: AgentId| sign * self.party_of(x).map(|p| stance(p, law)).unwrap_or(0.0) + rf(0.0, 0.3) as f64;
+            let s = |x: AgentId| sign * self.party_of(x).map(|p| self.stance(p, law)).unwrap_or(0.0) + rf(0.0, 0.3) as f64;
             s(*a).total_cmp(&s(*b))
         })?;
-        let keen = sign * self.party_of(proposer).map(|p| stance(p, law)).unwrap_or(0.0);
+        let keen = sign * self.party_of(proposer).map(|p| self.stance(p, law)).unwrap_or(0.0);
         (keen >= 0.0).then_some((what, proposer))
     }
 
@@ -617,7 +651,7 @@ impl World {
         } else {
             let (verb, law) = what.split_once(':').unwrap_or(("pass", ""));
             let sign = if verb == "pass" { 1.0 } else { -1.0 };
-            let own = sign * self.party_of(c).map(|p| stance(p, law)).unwrap_or(0.0);
+            let own = sign * self.party_of(c).map(|p| self.stance(p, law)).unwrap_or(0.0);
             // A councillor's own temperament nudges them too.
             let t = &a.traits;
             let lean = match law {
@@ -698,7 +732,7 @@ impl World {
         }
         // The mayor may veto what their party opposes; two thirds override.
         let sign = if verb == "pass" { 1.0 } else { -1.0 };
-        let mayor_against = self.civic.mayor.filter(|_| !self.civic.politics.acting_mayor).and_then(|m| self.party_of(m)).map(|p| sign * stance(p, law) < 0.0).unwrap_or(false)
+        let mayor_against = self.civic.mayor.filter(|_| !self.civic.politics.acting_mayor).and_then(|m| self.party_of(m)).map(|p| sign * self.stance(p, law) < 0.0).unwrap_or(false)
             && !(is_revenue(&what) && self.fiscal_stress() > 0.5);
         let mut enacted = true;
         if mayor_against {
@@ -805,7 +839,7 @@ impl World {
             let text = if self.civic.approval < 0.4 { format!("demanding Mayor {mn} resign") } else { format!("against Mayor {mn}'s government") };
             causes.push((text, None, unhappy.to_vec(), true));
         }
-        let backers = |w: &World, law: &str, sign: f64| -> Vec<AgentId> { adults.iter().copied().filter(|a| w.party_of(*a).map(|p| sign * stance(p, law) > 0.0).unwrap_or(false)).collect() };
+        let backers = |w: &World, law: &str, sign: f64| -> Vec<AgentId> { adults.iter().copied().filter(|a| w.party_of(*a).map(|p| sign * w.stance(p, law) > 0.0).unwrap_or(false)).collect() };
         for l in self.civic.politics.laws.keys() {
             causes.push((format!("against the {}", law_title(l)), Some(format!("repeal:{l}")), backers(self, l, -1.0), false));
         }
@@ -1203,7 +1237,7 @@ impl World {
         }
         if let Some(p) = self.party_of(me) {
             for l in self.civic.politics.laws.keys() {
-                let st = stance(p, l);
+                let st = self.stance(p, l);
                 if st != 0.0 {
                     s += &format!("The {} is law; you {} it.\n", law_title(l), if st > 0.0 { "support" } else { "resent" });
                 }
@@ -1216,11 +1250,13 @@ impl World {
         let nm = |id: AgentId| self.name(id);
         let p = &self.civic.politics;
         json!({
-            "parties": PARTIES.iter().map(|(name, plat, slogan)| json!({
-                "name": name, "platform": policy_label(plat), "slogan": slogan,
-                "members": self.party_members(name).len(), "leader": self.party_leader(name).map(nm),
-                "seats": p.council.iter().filter(|c| self.party_of(**c) == Some(*name)).count(),
+            "parties": p.parties.iter().filter(|x| x.dissolved.is_none()).map(|x| json!({
+                "name": x.name, "platform": self.focus_label(&x.focus), "focus": x.focus, "slogan": x.slogan,
+                "members": self.party_members(&x.name).len(), "leader": self.party_leader(&x.name).map(nm),
+                "seats": p.council.iter().filter(|c| self.party_of(**c) == Some(x.name.as_str())).count(),
+                "founder": x.founder.map(nm), "founded": x.founded, "split_from": x.split_from, "why": x.why,
             })).collect::<Vec<_>>(),
+            "former_parties": p.parties.iter().filter(|x| x.dissolved.is_some()).map(|x| json!({"name": x.name, "founder": x.founder.map(nm), "founded": x.founded, "dissolved": x.dissolved})).collect::<Vec<_>>(),
             "independents": self.agents.values().filter(|a| a.alive() && a.is_adult() && self.party_of(a.id).is_none()).count(),
             "council": p.council.iter().map(|c| json!({"name": nm(*c), "party": self.party_of(*c), "speaker": p.speaker == Some(*c)})).collect::<Vec<_>>(),
             "laws": p.laws.iter().map(|(k, y)| json!({"law": law_title(k), "since": y, "effect": LAWS.iter().find(|l| l.0 == k).map(|l| l.2)})).collect::<Vec<_>>(),

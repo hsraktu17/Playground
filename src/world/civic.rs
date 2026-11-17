@@ -7,6 +7,15 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Civic {
+    /// Public works: the electricity department and those that follow it.
+    #[serde(default)]
+    pub utilities: super::utilities::Utilities,
+    /// What a plot costs in each quarter, and where each company bought its land.
+    #[serde(default)]
+    pub land: super::landprice::LandMarket,
+    /// The hills west of Buda: hiking, and the mayor's tourist destinations.
+    #[serde(default)]
+    pub mountains: super::mountains::Mountains,
     #[serde(default)]
     pub politics: super::politics::Politics,
     /// Town-built shops a being has bought: place -> owner.
@@ -87,6 +96,14 @@ pub struct Civic {
     pub pub_patrol: Vec<AgentId>,
     #[serde(default)]
     pub open_thefts: Vec<super::police::OpenTheft>,
+    /// Jealousy (jealousy.rs): unsolved murders, the last attack on anyone's
+    /// life, and when each person last had a jealous moment worth reporting.
+    #[serde(default)]
+    pub open_murders: Vec<super::jealousy::OpenMurder>,
+    #[serde(default)]
+    pub last_attack: f64,
+    #[serde(default)]
+    pub jealous_logged: BTreeMap<AgentId, f64>,
     /// Education: weekdays of school attended, diplomas (year; -1 = none),
     /// university students and degree holders.
     #[serde(default)]
@@ -647,12 +664,12 @@ impl World {
         cands.retain(|c| !out.contains(c));
         for c in cands {
             // A party member runs on the party's platform.
-            let party = nominees.iter().find(|n| n.0 == c).copied().or_else(|| {
-                let p = self.party_of(c)?;
-                super::politics::PARTIES.iter().find(|x| x.0 == p).map(|x| (c, x.1, x.2))
+            let party = nominees.iter().find(|n| n.0 == c).cloned().or_else(|| {
+                let p = self.party(self.party_of(c)?)?;
+                Some((c, p.focus.clone(), p.slogan.clone()))
             });
-            let policy = party.map(|n| n.1).unwrap_or_else(|| self.platform(c));
-            let slogan = if let Some(n) = party { n.2 } else { match policy {
+            let policy: String = party.as_ref().map(|n| n.1.clone()).unwrap_or_else(|| self.platform(c).to_string());
+            let slogan: String = if let Some(n) = &party { n.2.clone() } else { match policy.as_str() {
                 "festivals" => "\"More fairs, more music, more joy — vote for fun!\"",
                 "low_taxes" => "\"Your money belongs in your pocket.\"",
                 "health" => "\"Nobody in Eden should go without care.\"",
@@ -660,11 +677,11 @@ impl World {
                 "business" => "\"Eden-made means Eden-strong. Back local business!\"",
                 "parks" => "\"Green parks, open skies, happy people.\"",
                 _ => "\"A better Eden.\"",
-            } };
-            self.civic.candidates.push(Candidate { id: c, policy: policy.into(), slogan: slogan.into() });
+            }.to_string() };
+            self.civic.candidates.push(Candidate { id: c, policy: policy.clone(), slogan: slogan.clone() });
             let cn = self.name(c);
             let banner = self.party_of(c).map(|p| format!(" for the {p}")).unwrap_or_else(|| " as an independent".into());
-            self.log("candidate", c, None, Some(th), format!("{cn} is running for mayor{banner}, promising {}.", policy_label(policy)), json!({"policy": policy, "party": self.party_of(c)}));
+            self.log("candidate", c, None, Some(th), format!("{cn} is running for mayor{banner}, promising {}.", policy_label(&policy)), json!({"policy": policy, "party": self.party_of(c)}));
             self.feel(c, "excited");
         }
         let n = self.civic.candidates.len();

@@ -2,6 +2,7 @@ mod brain;
 mod db;
 mod model;
 mod names;
+mod quarters;
 mod server;
 mod tui;
 mod world;

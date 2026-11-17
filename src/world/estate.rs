@@ -55,6 +55,11 @@ impl World {
         let wages = STAFF_PAY * staff.len() as f64;
         let upkeep = v.cost * UPKEEP;
         let paid = self.pay_from(v.owner, wages + upkeep);
+        let home_now = self.agents.values().filter(|a| a.alive() && a.home == pid).count() as u32;
+        let m = self.ops(i);
+        m.staff_pay += paid.min(wages);
+        m.costs += (paid - wages).max(0.0);
+        m.tenants = home_now;
         let share = if wages + upkeep > 0.0 { paid / (wages + upkeep) } else { 1.0 };
         for s in &staff {
             if let Some(a) = self.agents.get_mut(s) {
@@ -94,12 +99,6 @@ impl World {
                 self.feel(v.owner, "proud");
             }
         }
-        // For the books: no income, only costs.
-        let vm = &mut self.civic.ventures.list[i];
-        if vm.income_30.len() >= 30 {
-            vm.income_30.remove(0);
-        }
-        vm.income_30.push(0.0);
     }
 
     /// Once: ideas and building sites from before budgets and private homes

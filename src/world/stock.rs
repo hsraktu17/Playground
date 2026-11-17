@@ -35,7 +35,7 @@ pub const VENTURE_SHARES: u64 = 10_000;
 /// Share of a venture sold to the public (and of its income paid to them).
 const VENTURE_FLOAT: f64 = 0.35;
 /// A venture must be worth this much (four years' earnings) to list.
-const VENTURE_LIST_WORTH: f64 = 500_000.0;
+const VENTURE_LIST_WORTH: f64 = 300_000.0;
 /// ...and have been open this long.
 const VENTURE_LIST_AGE: f64 = 90.0 / 365.0;
 /// What the town puts on a venture: years of its current earnings.
@@ -80,6 +80,59 @@ pub struct Exchange {
     pub cash: f64,
     #[serde(default)]
     pub index_history: Vec<f64>,
+    /// Every share sale, most recent last (up to 120).
+    #[serde(default)]
+    pub sales: Vec<Sale>,
+    /// Today's selling, and the last 30 days of it.
+    #[serde(default)]
+    pub today: SalesDay,
+    #[serde(default)]
+    pub sales_days: Vec<SalesDay>,
+    /// Standing sell orders from holders the exchange couldn't pay: other
+    /// traders buy from these directly, at the going price.
+    #[serde(default)]
+    pub asks: Vec<Ask>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Ask {
+    pub seller: AgentId,
+    pub bid: u64,
+    pub qty: u64,
+    pub why: String,
+    pub since: f64,
+}
+
+/// How long a sell order waits for a buyer before the holder gives up.
+const ASK_DAYS: f64 = 10.0 / 365.0;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Sale {
+    pub year: f64,
+    pub seller: String,
+    pub company: String,
+    pub qty: u64,
+    pub price: f64,
+    pub value: f64,
+    pub gain: f64,
+    /// "bills", "profit" or "panic".
+    pub why: String,
+    /// Who bought: the exchange, or the owner buying back.
+    pub buyer: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SalesDay {
+    pub sellers: u32,
+    pub shares: u64,
+    pub value: f64,
+    pub gain: f64,
+    pub bills: u32,
+    pub profit: u32,
+    pub panic: u32,
+    /// Holders who wanted to sell but found no buyer at the price.
+    pub stuck: u32,
+    pub stuck_value: f64,
 }
 
 impl World {
@@ -124,6 +177,19 @@ impl World {
     }
 
     /// A venture's yearly earnings at its last 30 days' rate.
+    /// A venture's worth for listing (four years' earnings) and how close it is to an IPO.
+    pub fn venture_ipo_json(&self, v: &super::ventures::Venture) -> serde_json::Value {
+        let yearly = v.income_30.iter().sum::<f64>() * 365.0 / v.income_30.len().max(1) as f64;
+        let worth = yearly * VENTURE_YEARS;
+        let listed = self.civic.exchange.listings.contains_key(&(VENTURE_KEY + v.id));
+        let open_ok = v.opened.map(|o| self.year - o >= VENTURE_LIST_AGE).unwrap_or(false);
+        let days_ok = v.income_30.len() >= 30;
+        let worth_ok = worth >= VENTURE_LIST_WORTH;
+        let eligible = !listed && v.stage == super::ventures::Stage::Open && open_ok && days_ok && worth_ok;
+        let next = v.last_listing_thought.map(|t| t + 1.0).filter(|t| *t > self.year);
+        json!({"worth": worth, "needed": VENTURE_LIST_WORTH, "listed": listed, "eligible": eligible, "open_long_enough": open_ok, "days_of_income": v.income_30.len(), "last_thought": v.last_listing_thought, "can_reconsider_at": next})
+    }
+
     fn venture_yearly(&self, i: usize) -> f64 {
         let v = &self.civic.ventures.list[i];
         v.income_30.iter().sum::<f64>() * 365.0 / v.income_30.len().max(1) as f64
@@ -261,7 +327,12 @@ impl World {
             self.book("venture share sales", to_town);
         }
         let rest = raised - to_town;
-        *self.bank.deposits.entry(o).or_default() += rest * (1.0 - s);
+        let backers = self.civic.ventures.list[i].backers.clone();
+        let b: f64 = backers.values().sum();
+        for (id, share) in backers {
+            *self.bank.deposits.entry(id).or_default() += rest * share;
+        }
+        *self.bank.deposits.entry(o).or_default() += rest * (1.0 - s - b).max(0.0);
         if let Some(p) = p {
             *self.bank.deposits.entry(p).or_default() += rest * s;
         }
@@ -392,6 +463,14 @@ impl World {
             l.fair = f;
             l.volume_today = 0;
         }
+        self.civic.exchange.today = SalesDay::default();
+        // Old sell orders lapse; the rest shrink to what the seller still holds.
+        let mut asks = std::mem::take(&mut self.civic.exchange.asks);
+        asks.retain_mut(|a| {
+            a.qty = a.qty.min(self.held(a.seller, a.bid));
+            a.qty > 0 && now - a.since < ASK_DAYS && self.civic.exchange.listings.contains_key(&a.bid) && self.agents.get(&a.seller).map(|x| x.alive()).unwrap_or(false)
+        });
+        self.civic.exchange.asks = asks;
         // Traders.
         let traders: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult() && !self.in_jail(a.id) && !self.in_rehab(a.id)).map(|a| a.id).collect();
         for t in traders {
@@ -405,6 +484,7 @@ impl World {
             let founder_of = |w: &World, b: u64| w.businesses.get(&b).map(|x| x.founders.contains(&t)).unwrap_or(false);
             // Sell: need cash, take profits, or panic.
             let mut sold = false;
+            let mut stuck: Option<(u64, f64)> = None;
             for (b, n) in &mine {
                 if founder_of(self, *b) {
                     continue;
@@ -421,30 +501,44 @@ impl World {
                 let qty = if need { (*n).min(((150.0 / l.price).ceil() as u64).max(1)) } else { ((*n as f64) * if panic { 0.6 } else { 0.4 }).ceil() as u64 };
                 let price = l.price;
                 let value = qty as f64 * price;
+                let why = if panic { "panic" } else if need { "bills" } else { "profit" };
                 // A venture's owner buys back its shares cheaply when nobody else will.
                 let buyback = if self.civic.exchange.cash < value && price < l.fair {
-                    self.venture_index(*b).map(|i| self.civic.ventures.list[i].owner).filter(|o| *o != t && self.savings_of(*o) >= value * 3.0)
+                    self.venture_index(*b).map(|i| self.civic.ventures.list[i].owner).filter(|o| *o != t && self.wealth_of(*o) >= value * 3.0)
                 } else {
                     None
                 };
                 if let Some(o) = buyback {
-                    self.take_savings(o, value);
+                    self.pay_from(o, value);
                     let paid = self.civic.exchange.cost.get(&t).and_then(|c| c.get(b)).copied().unwrap_or(0.0);
                     let avg = paid / *n as f64;
                     self.change_holding(t, *b, -(qty as i64), -avg * qty as f64);
                     self.change_holding(o, *b, qty as i64, value);
                     self.agents.get_mut(&t).unwrap().earn("sold shares", value);
-                    if value >= 2000.0 {
-                        let (tn, on, bn) = (self.name(t), self.name(o), self.listing_name(*b));
+                    let on = self.name(o);
+                    self.note_share_sale(t, *b, qty, price, value - avg * qty as f64, why, &on);
+                    if value >= 500.0 {
+                        let (tn, bn) = (self.name(t), self.listing_name(*b));
                         self.log("stock_trade", o, Some(t), place, format!("{on} bought back {qty} shares of {bn} from {tn} at ${price:.2} (${value:.0}) — cheap for what it earns."), json!({"business_id": b, "qty": qty, "price": price, "buyback": true}));
                     }
                     sold = true;
                     break;
                 }
                 if self.civic.exchange.cash < value {
-                    // No buyer at this price: the price slips.
+                    // No buyer at this price: the price slips — a lot while
+                    // it's dear, only a little once it's already cheap for
+                    // what the company earns (holders would rather wait).
                     let l = self.civic.exchange.listings.get_mut(b).unwrap();
-                    l.price *= 0.98;
+                    l.price *= if l.price > l.fair * 0.9 { 0.98 } else { 0.997 };
+                    // ...and the holder leaves a standing order for other traders.
+                    let ex = &mut self.civic.exchange;
+                    match ex.asks.iter_mut().find(|a| a.seller == t && a.bid == *b) {
+                        Some(a) => a.qty = a.qty.max(qty),
+                        None => ex.asks.push(Ask { seller: t, bid: *b, qty, why: why.to_string(), since: now }),
+                    }
+                    if stuck.is_none() {
+                        stuck = Some((*b, value));
+                    }
                     continue;
                 }
                 self.civic.exchange.cash -= value;
@@ -456,14 +550,27 @@ impl World {
                 l.pool += qty;
                 l.volume_today -= qty as i64;
                 let gain = value - avg * qty as f64;
-                if value >= 500.0 || (panic && value >= 200.0) {
+                self.note_share_sale(t, *b, qty, price, gain, why, "the exchange");
+                if value >= 200.0 {
                     let (tn, bn) = (self.name(t), self.listing_name(*b));
-                    let why = if panic { "in a panic" } else if need { "to pay the bills" } else { "to lock in profits" };
-                    self.log("stock_trade", t, None, place, format!("{tn} sold {qty} shares of {bn} at ${price:.2} {why} — {} ${:.0}.", if gain >= 0.0 { "a gain of" } else { "a loss of" }, gain.abs()), json!({"business_id": b, "qty": -(qty as i64), "price": price, "gain": gain}));
+                    let why = match why { "panic" => "in a panic", "bills" => "to pay the bills", _ => "to lock in profits" };
+                    self.log("stock_trade", t, None, place, format!("{tn} sold {qty} shares of {bn} at ${price:.2} {why} — {} ${:.0}.", if gain >= 0.0 { "a gain of" } else { "a loss of" }, gain.abs()), json!({"business_id": b, "qty": -(qty as i64), "price": price, "gain": gain, "why": why}));
                 }
                 self.feel(t, if gain >= 0.0 { "pleased" } else { "anxious" });
                 sold = true;
                 break;
+            }
+            if let (false, Some((b, value))) = (sold, stuck) {
+                let d = &mut self.civic.exchange.today;
+                d.stuck += 1;
+                d.stuck_value += value;
+                if chance(0.15) {
+                    let bn = self.listing_name(b);
+                    if let Some(a) = self.agents.get_mut(&t) {
+                        a.remember(format!("I tried to sell my {bn} shares, but the exchange had no money to buy them. I've left them up for sale in case another investor wants them."));
+                    }
+                    self.feel(t, "frustrated");
+                }
             }
             if sold || purse < MIN_PURSE {
                 continue;
@@ -473,7 +580,7 @@ impl World {
             let mut best: Option<(u64, f64)> = None;
             for b in &ids {
                 let l = &self.civic.exchange.listings[b];
-                if l.ipo_left + l.pool == 0 || l.price > budget {
+                if l.price > budget {
                     continue;
                 }
                 let value = (l.fair / l.price - 1.0) * (0.5 + consc);
@@ -486,7 +593,22 @@ impl World {
             }
             let Some((b, _)) = best else { continue };
             let l = self.civic.exchange.listings[&b].clone();
-            let qty = ((budget / l.price).floor() as u64).min(l.ipo_left + l.pool).min(60);
+            let wanted = ((budget / l.price).floor() as u64).min(60);
+            let offered: u64 = self.civic.exchange.asks.iter().filter(|a| a.bid == b && a.seller != t).map(|a| a.qty).sum();
+            // Holders waiting to sell come first: they've been in line longest.
+            if offered > 0 && wanted > 0 {
+                self.buy_from_holders(t, b, wanted, l.price, place);
+                continue;
+            }
+            if l.ipo_left + l.pool == 0 {
+                // Nothing for sale: the buyer bids the price up instead.
+                if wanted > 0 && l.price < l.fair * 1.2 {
+                    let lm = self.civic.exchange.listings.get_mut(&b).unwrap();
+                    lm.volume_today += wanted.min(20) as i64;
+                }
+                continue;
+            }
+            let qty = wanted.min(l.ipo_left + l.pool);
             if qty == 0 {
                 continue;
             }
@@ -522,7 +644,7 @@ impl World {
             let l = self.civic.exchange.listings.get_mut(b).unwrap();
             let open = *l.history.last().unwrap_or(&l.price);
             let pull = 0.03 * (l.fair / l.price).ln();
-            let flow = 0.0015 * l.volume_today as f64;
+            let flow = (0.0015 * l.volume_today as f64).clamp(-0.05, 0.05);
             let n = l.history.len();
             let momentum = if n >= 6 { 0.15 * (l.history[n - 1] / l.history[n - 6]).ln() / 5.0 } else { 0.0 };
             let shock = rf(-0.02, 0.02) as f64;
@@ -549,6 +671,112 @@ impl World {
                 let (k, w) = if ch > 0.0 { ("stock_surge", "jumped") } else { ("stock_crash", "fell") };
                 self.log(k, GOD_ID, None, place, format!("{bn} shares {w} {:.0}% today.", ch.abs() * 100.0), json!({"change": ch}));
             }
+        }
+        // The day's selling, in one line.
+        let d = std::mem::take(&mut self.civic.exchange.today);
+        if d.sellers > 0 || d.stuck >= 2 {
+            let mut why = Vec::new();
+            for (n, w) in [(d.bills, "to pay bills"), (d.profit, "taking profits"), (d.panic, "in a panic")] {
+                if n > 0 {
+                    why.push(format!("{n} {w}"));
+                }
+            }
+            let mut text = if d.sellers > 0 {
+                format!("Selling on the exchange today: {} {} sold {} shares for ${:.0} ({}), {} ${:.0} in all.", d.sellers, if d.sellers == 1 { "holder" } else { "holders" }, d.shares, d.value, why.join(", "), if d.gain >= 0.0 { "gaining" } else { "losing" }, d.gain.abs())
+            } else {
+                "Nobody managed to sell shares on the exchange today.".to_string()
+            };
+            if d.stuck > 0 {
+                text.push_str(&format!(" {} more couldn't sell to the exchange (${:.0} worth) and left their shares up for other investors; {} sell orders are waiting.", d.stuck, d.stuck_value, self.civic.exchange.asks.len()));
+            }
+            self.log("stock_sales", GOD_ID, None, place, text, json!({"sellers": d.sellers, "shares": d.shares, "value": d.value, "gain": d.gain, "stuck": d.stuck}));
+        }
+        let days = &mut self.civic.exchange.sales_days;
+        days.push(d);
+        if days.len() > 30 {
+            days.remove(0);
+        }
+    }
+
+    /// A trader buys up to `wanted` shares straight from holders with standing
+    /// sell orders, oldest first, at today's price.
+    fn buy_from_holders(&mut self, buyer: AgentId, b: u64, wanted: u64, price: f64, place: Option<u32>) {
+        let cname = self.listing_name(b);
+        let mut left = wanted;
+        let mut bought = 0u64;
+        let mut sellers: Vec<String> = Vec::new();
+        let mut i = 0;
+        while left > 0 && i < self.civic.exchange.asks.len() {
+            let a = self.civic.exchange.asks[i].clone();
+            if a.bid != b || a.seller == buyer {
+                i += 1;
+                continue;
+            }
+            let q = a.qty.min(left).min(self.held(a.seller, b));
+            if q == 0 {
+                self.civic.exchange.asks.remove(i);
+                continue;
+            }
+            let value = q as f64 * price;
+            if self.agents[&buyer].money < value {
+                break;
+            }
+            let held = self.held(a.seller, b);
+            let paid = self.civic.exchange.cost.get(&a.seller).and_then(|c| c.get(&b)).copied().unwrap_or(0.0);
+            let avg = paid / held.max(1) as f64;
+            self.agents.get_mut(&buyer).unwrap().money -= value;
+            self.change_holding(buyer, b, q as i64, value);
+            self.change_holding(a.seller, b, -(q as i64), -avg * q as f64);
+            self.agents.get_mut(&a.seller).unwrap().earn("sold shares", value);
+            let bn = self.name(buyer);
+            let gain = value - avg * q as f64;
+            self.note_share_sale(a.seller, b, q, price, gain, &a.why, &bn);
+            self.feel(a.seller, if gain >= 0.0 { "pleased" } else { "anxious" });
+            let sn = self.name(a.seller);
+            if let Some(s) = self.agents.get_mut(&a.seller) {
+                s.remember(format!("{bn} bought {q} of my {cname} shares at ${price:.2} — I finally got my money out."));
+            }
+            sellers.push(sn);
+            bought += q;
+            left -= q;
+            if q == a.qty {
+                self.civic.exchange.asks.remove(i);
+            } else {
+                self.civic.exchange.asks[i].qty -= q;
+                i += 1;
+            }
+        }
+        if bought == 0 {
+            return;
+        }
+        self.feel(buyer, "hopeful");
+        let value = bought as f64 * price;
+        if value >= 200.0 {
+            let (bn, cn) = (self.name(buyer), cname);
+            sellers.dedup();
+            let from = if sellers.len() == 1 { sellers[0].clone() } else { format!("{} and {} other{}", sellers[0], sellers.len() - 1, if sellers.len() == 2 { "" } else { "s" }) };
+            self.log("stock_trade", buyer, None, place, format!("{bn} bought {bought} shares of {cn} at ${price:.2} (${value:.0}) straight from {from}, who had been waiting for a buyer."), json!({"business_id": b, "qty": bought, "price": price, "from_holders": true}));
+        }
+    }
+
+    fn note_share_sale(&mut self, t: AgentId, b: u64, qty: u64, price: f64, gain: f64, why: &str, buyer: &str) {
+        let (seller, company) = (self.name(t), self.listing_name(b));
+        let year = self.year;
+        let ex = &mut self.civic.exchange;
+        let value = qty as f64 * price;
+        let d = &mut ex.today;
+        d.sellers += 1;
+        d.shares += qty;
+        d.value += value;
+        d.gain += gain;
+        match why {
+            "panic" => d.panic += 1,
+            "bills" => d.bills += 1,
+            _ => d.profit += 1,
+        }
+        ex.sales.push(Sale { year, seller, company, qty, price, value, gain, why: why.to_string(), buyer: buyer.to_string() });
+        if ex.sales.len() > 120 {
+            ex.sales.remove(0);
         }
     }
 
@@ -607,7 +835,16 @@ impl World {
             .collect();
         let mut investors: Vec<(String, f64)> = ex.holdings.keys().map(|a| (self.name(*a), self.portfolio_value(*a))).filter(|x| x.1 > 0.0).collect();
         investors.sort_by(|x, y| y.1.total_cmp(&x.1));
+        let sd = &ex.sales_days;
+        let sum = |f: fn(&SalesDay) -> f64| sd.iter().map(f).sum::<f64>();
+        let sales_30d = json!({
+            "days": sd.len(), "sellers": sum(|d| d.sellers as f64), "shares": sum(|d| d.shares as f64), "value": sum(|d| d.value), "gain": sum(|d| d.gain),
+            "bills": sum(|d| d.bills as f64), "profit": sum(|d| d.profit as f64), "panic": sum(|d| d.panic as f64), "stuck": sum(|d| d.stuck as f64), "stuck_value": sum(|d| d.stuck_value),
+            "daily_value": sd.iter().map(|d| d.value).collect::<Vec<_>>(),
+        });
         json!({
+            "sales_30d": sales_30d, "recent_sales": ex.sales.iter().rev().take(25).collect::<Vec<_>>(),
+            "waiting_sales": ex.asks.iter().map(|a| json!({"seller": self.name(a.seller), "company": self.listing_name(a.bid), "qty": a.qty, "why": a.why, "since": a.since, "value": a.qty as f64 * ex.listings.get(&a.bid).map(|l| l.price).unwrap_or(0.0)})).collect::<Vec<_>>(),
             "index": ex.index_history.last(), "index_history": ex.index_history.iter().rev().take(60).rev().collect::<Vec<_>>(), "open": self.exchange_place().is_some(), "index_30d_ago": ex.index_history.len().checked_sub(31).map(|i| ex.index_history[i]),
             "listings": listings, "top_investors": investors.into_iter().take(10).collect::<Vec<_>>(), "exchange_cash": ex.cash, "economy": self.gdp_json(), "competition": self.markets_json(),
         })

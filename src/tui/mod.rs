@@ -20,6 +20,7 @@ mod map;
 mod people;
 mod portrait;
 mod wealth;
+mod ventures;
 
 /// What fills the screen. The stack lets Esc walk back out: Map → building → person.
 #[derive(PartialEq, Clone, Copy, Debug)]
@@ -58,9 +59,10 @@ enum View {
     Stocks,
     Transit,
     Wealth,
+    Ventures,
 }
 
-const VIEWS: [(View, &str); 12] = [
+const VIEWS: [(View, &str); 13] = [
     (View::Town, "Map"),
     (View::Beings, "People"),
     (View::Love, "Love"),
@@ -73,13 +75,14 @@ const VIEWS: [(View, &str); 12] = [
     (View::Stocks, "Stocks"),
     (View::Transit, "Transit"),
     (View::Wealth, "Wealth"),
+    (View::Ventures, "Ventures"),
 ];
 
 const LOVE_KINDS: &[&str] = &["love", "kiss", "first_night", "one_night_stand", "declined", "waited", "baby_plans", "pregnancy", "birth", "unwed_parents", "wedding", "engagement", "proposal_declined", "breakup", "divorce", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "custody", "custody_change", "custody_ended", "support_missed", "weekend_visit", "heartbreak", "affair", "affair_ended", "cheating_discovered", "forgiven", "drunk_flirt", "anniversary", "anniversary_forgotten", "party_kiss", "cared_for", "miscarriage", "craving", "morning_sickness", "maternity_leave", "flirt"];
-const CIVIC_KINDS: &[&str] = &["court_opened", "judge_appointed", "judge_retired", "case_filed", "lawyer_hired", "settled", "verdict", "jailed", "released", "lease_signed", "evicted", "business_sold", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "term_limit", "alliance", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "for_sale", "acquisition", "takeover", "hired", "festival", "talent_show", "revenge", "let_go", "theft", "theft_caught", "police_founded", "police_hired", "police_cut", "police_dismissed", "police_solved", "police_patrol", "fight_stopped", "pub_arrest", "cold_case", "biz_hired", "biz_invest", "annex_leased", "annex_closed", "mill_reopened", "mill_hired", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "exchange_opened", "price_change", "business_closed", "rehab_admitted", "garnish_done", "rehab_completed", "rehab_left", "relapse", "sober_year", "university_opened", "tech_lab_opened", "tech_hired", "teacher_hired", "school_report", "enrolled", "graduated", "dropped_out", "school_graduated", "good_deed", "donation", "helped", "comfort", "sympathy"];
-const POL_KINDS: &[&str] = &["budget_report", "town_loan", "town_loan_repaid", "town_loan_missed", "town_loan_refused", "budget_warning", "budget_easing", "budget_recovered", "budget_cut", "parties_formed", "party_joined", "party_switch", "party_defection", "council_elected", "law_passed", "law_repealed", "motion_failed", "veto", "veto_overridden", "no_confidence", "no_confidence_failed", "party_rebellion", "acting_mayor", "protest", "protest_scuffle", "petition", "petition_failed", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "campaign_donation", "campaign_ad", "campaign_scandal", "bought_mayor"];
-const STOCK_KINDS: &[&str] = &["takeover", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "dividend"];
-const TRANSIT_KINDS: &[&str] = &["road_built", "road_widened", "road_repaved", "potholes", "traffic_jam", "bus_launched", "bus_added", "bus_crowded", "metro_approved", "metro_progress", "metro_stalled", "metro_opened", "mill_reopened", "mill_hired", "mill_report", "annex_leased", "annex_closed"];
+const CIVIC_KINDS: &[&str] = &["court_opened", "judge_appointed", "judge_retired", "case_filed", "lawyer_hired", "settled", "verdict", "jailed", "released", "lease_signed", "evicted", "business_sold", "alimony_ordered", "alimony_none", "alimony_missed", "alimony_ended", "term_limit", "alliance", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "for_sale", "acquisition", "takeover", "hired", "festival", "talent_show", "revenge", "let_go", "theft", "theft_caught", "police_founded", "police_hired", "police_cut", "police_dismissed", "police_solved", "police_patrol", "fight_stopped", "pub_arrest", "cold_case", "biz_hired", "biz_invest", "annex_leased", "annex_closed", "mill_reopened", "mill_hired", "ipo", "delisted", "stock_trade", "stock_surge", "stock_crash", "exchange_opened", "price_change", "business_closed", "rehab_admitted", "garnish_done", "rehab_completed", "rehab_left", "relapse", "sober_year", "university_opened", "tech_lab_opened", "tech_hired", "teacher_hired", "school_report", "enrolled", "graduated", "dropped_out", "school_graduated", "good_deed", "donation", "helped", "comfort", "sympathy", "jealousy", "jealous_row", "jealous_sabotage", "jealous_fight", "attempted_murder", "murder", "murder_arrest", "murder_solved"];
+const POL_KINDS: &[&str] = &["budget_report", "town_loan", "plan_loan", "plan_loan_repaid", "plan_loan_missed", "town_loan_repaid", "town_loan_missed", "town_loan_refused", "budget_warning", "budget_easing", "budget_recovered", "budget_cut", "parties_formed", "party_joined", "party_founded", "party_failed", "party_dissolved", "party_switch", "party_defection", "council_elected", "law_passed", "law_repealed", "motion_failed", "veto", "veto_overridden", "no_confidence", "no_confidence_failed", "party_rebellion", "acting_mayor", "protest", "protest_scuffle", "petition", "petition_failed", "election_called", "candidate", "campaign", "election_result", "recall", "mayor_gone", "campaign_donation", "campaign_ad", "campaign_scandal", "bought_mayor"];
+const STOCK_KINDS: &[&str] = &["takeover", "ipo", "delisted", "stock_trade", "stock_sales", "stock_surge", "stock_crash", "dividend", "share_buyback", "esop_cashout"];
+const TRANSIT_KINDS: &[&str] = &["hiking_day", "hiking_injury", "mountain_rescue", "trail_hut", "tourism_idea", "tourism_approved", "tourism_rejected", "tourism_progress", "tourism_opened", "tourism_hired", "tourism_milestone", "tourism_record", "traffic_lights", "signal_fault", "signals_dark", "junction_crash", "railway_approved", "railway_progress", "railway_stalled", "railway_opened", "rail_hired", "train_delayed", "day_trip", "level_crossing", "road_built", "road_widened", "road_repaved", "potholes", "traffic_jam", "bus_launched", "bus_added", "bus_crowded", "metro_approved", "metro_progress", "metro_stalled", "metro_opened", "line_approved", "line_progress", "line_stalled", "line_opened", "mill_reopened", "mill_hired", "mill_report", "annex_leased", "annex_closed"];
 const BANK_KINDS: &[&str] = &["bank_opened", "bank_account", "loan_approved", "loan_rejected", "loan_repaid", "loan_overdue", "loan_default"];
 const ECON_KINDS: &[&str] = &["lab_hired", "lab_rotation", "hobby_research", "perks_chosen", "perks_changed", "tech_launch", "tech_sale", "tech_sales", "tech_support", "inheritance", "estate_unclaimed", "estate_corrected", "manager_appointed", "manager_stepped_down", "trust_loan", "trust_sale", "trust_sale_paused", "bank_switch", "bank_bad_loan", "bank_run", "bank_rescue", "bank_failed", "venture_rescued", "venture_rescaled", "estate_moved_in", "estate_party", "car_bought", "fleet_bought", "car_exports", "car_yard_full", "tycoon_arrived", "young_newcomer", "young_grant", "venture_revived", "land_opened", "land_granted", "land_short", "hire_policy", "venture_renamed", "investor_arrived", "investor_stake", "staff_bonus", "staff_perk", "stake_petition", "stake_approved", "stake_refused", "growth_royalty", "whisper_refused", "venture_abandoned", "idea_considered", "idea_accepted", "idea_declined", "land_bought", "venture_progress", "venture_stalled", "venture_opened", "venture_hired", "tenants_moved_in", "newcomer", "business_founded", "business_closed", "product_created", "product_launched", "product_rival", "takeover_blocked", "contract_retendered", "contract", "advert", "restaurant_opened", "dined", "job_change", "job_offer", "job_rejected", "promotion", "mind_growth", "ascension", "acquisition", "hired", "for_sale", "business_for_sale", "business_sold", "business_unsold", "lease_signed", "lease_renewed", "lease_ended", "evicted", "rent_missed", "gig", "windfall", "dividend", "royalty"];
 const CAL_KINDS: &[&str] = &["festival", "talent_show", "day_out", "match", "birthday", "anniversary", "party", "gig", "pub", "midlife_start", "midlife", "midlife_over", "mood_swing", "period", "period_late", "negative_test", "diagnosis", "taught"];
@@ -127,6 +130,10 @@ struct App {
     wealth: Value,
     wealth_sel: usize,
     wealth_sort: u8,
+    ventures: Value,
+    venture_sel: usize,
+    /// Where the selected venture's detail panel starts on screen (for the wheel).
+    venture_detail_x: u16,
     page_scroll: u16,
     growth: Value,
     transit: Value,
@@ -146,6 +153,7 @@ struct App {
     panel_ids: Vec<u64>,
     panel_scroll: usize,
     map_scroll: u16,
+    show_transit: bool,
     map_tiles: Vec<map::MapTile>,
     cat_sel: usize,
     cat_filter: String,
@@ -156,6 +164,8 @@ struct App {
     last_place: std::collections::HashMap<u64, String>,
     last_area: Rect,
     map_overlay: usize,
+    /// The 3D map's camera (and whether the map is in 3D at all).
+    cam: map::Cam,
 }
 
 pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()> {
@@ -188,6 +198,9 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
         wealth: Value::Null,
         wealth_sel: 0,
         wealth_sort: 0,
+        ventures: Value::Null,
+        venture_sel: 0,
+        venture_detail_x: u16::MAX,
         page_scroll: 0,
         growth: Value::Null,
         transit: Value::Null,
@@ -206,6 +219,7 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
         panel_ids: vec![],
         panel_scroll: 0,
         map_scroll: 0,
+        show_transit: false,
         map_tiles: vec![],
         cat_sel: 0,
         cat_filter: String::new(),
@@ -216,6 +230,7 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
         last_place: std::collections::HashMap::new(),
         last_area: Rect::default(),
         map_overlay: 0,
+        cam: map::Cam::new(snapshot.is_some()),
     };
     if let Some((wd, ht, keys)) = snapshot {
         // Headless render for debugging: optional keys then print one frame.
@@ -234,7 +249,7 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
                 t.draw(|f| app.draw(f))?;
                 continue;
             }
-            let code = match ch { '}' => KeyCode::PageDown, '{' => KeyCode::PageUp, '>' => KeyCode::Right, '<' => KeyCode::Left, 'E' => KeyCode::Enter, 'X' => KeyCode::Esc, 'D' => KeyCode::Down, 'U' => KeyCode::Up, 'T' => KeyCode::Tab, c => KeyCode::Char(c) };
+            let code = match ch { '}' => KeyCode::PageDown, '{' => KeyCode::PageUp, '>' => KeyCode::Right, '<' => KeyCode::Left, 'E' => KeyCode::Enter, 'X' => KeyCode::Esc, 'D' => KeyCode::Down, 'U' => KeyCode::Up, 'T' => KeyCode::Tab, '^' => KeyCode::Char('T'), c => KeyCode::Char(c) };
             app.key(code);
             app.refresh();
             t.draw(|f| app.draw(f))?;
@@ -264,6 +279,29 @@ pub fn run(c: Client, snapshot: Option<(u16, u16, String)>) -> anyhow::Result<()
             t.draw(|f| app.draw(f))?;
         }
         let buf = t.backend().buffer().clone();
+        // Debug: the frame with its colours, as an HTML page.
+        if let Ok(path) = std::env::var("EDEN_SNAP_HTML") {
+            let hex = |c: Color, d: &str| match c {
+                Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+                Color::Black => "#000".into(),
+                Color::White => "#fff".into(),
+                Color::Yellow => "#ee0".into(),
+                Color::Gray => "#aaa".into(),
+                Color::DarkGray => "#666".into(),
+                _ => d.into(),
+            };
+            let mut h = String::from("<!doctype html><meta charset=utf-8><body style='background:#111;margin:0'><pre style='font:13px/1.15 Menlo,monospace;margin:0'>");
+            for y in 0..ht {
+                for x in 0..wd {
+                    let c = &buf[(x, y)];
+                    let sym = match c.symbol() { "<" => "&lt;", ">" => "&gt;", "&" => "&amp;", s => s };
+                    h += &format!("<span style='color:{};background:{}'>{}</span>", hex(c.fg, "#ddd"), hex(c.bg, "#111"), sym);
+                }
+                h += "\n";
+            }
+            h += "</pre>";
+            std::fs::write(path, h)?;
+        }
         for y in 0..ht {
             let line: String = (0..wd).map(|x| buf[(x, y)].symbol().to_string()).collect();
             println!("{}", line.trim_end());
@@ -315,7 +353,9 @@ impl App {
                 in_flight = true;
                 last = Instant::now();
             }
-            if !dirty && matches!(self.screen(), Screen::Map | Screen::Inside(_)) && last_draw.elapsed() > Duration::from_millis(120) {
+            // The 3D map is alive: redraw steadily, faster while the camera moves.
+            let idle = if self.screen() == Screen::Map && self.cam.on { if self.cam.moving { 45 } else { 100 } } else { 120 };
+            if !dirty && matches!(self.screen(), Screen::Map | Screen::Inside(_)) && last_draw.elapsed() > Duration::from_millis(idle) {
                 dirty = true;
             }
             // At most ~30 frames a second, however many events arrive.
@@ -326,6 +366,13 @@ impl App {
             }
             if event::poll(Duration::from_millis(if dirty { 10 } else { 50 }))? {
                 let ev = event::read()?;
+                // On the 3D map a drag turns the camera and a click picks a building.
+                if let Event::Mouse(m) = &ev {
+                    if self.mouse3d(m) {
+                        dirty = true;
+                        continue;
+                    }
+                }
                 // Plain mouse movement changes nothing on screen: don't redraw for it.
                 if let Event::Mouse(m) = &ev {
                     if matches!(m.kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
@@ -339,10 +386,10 @@ impl App {
                         last = Instant::now() - Duration::from_secs(5);
                     }
                     if m.kind == MouseEventKind::ScrollDown {
-                        self.wheel(true);
+                        self.wheel(true, m.column);
                     }
                     if m.kind == MouseEventKind::ScrollUp {
-                        self.wheel(false);
+                        self.wheel(false, m.column);
                     }
                     continue;
                 }
@@ -450,6 +497,9 @@ impl App {
         if let Some(r) = f.wealth {
             self.wealth = r;
         }
+        if let Some(r) = f.ventures {
+            self.ventures = r;
+        }
         if let Some(r) = f.growth {
             self.growth = r;
         }
@@ -493,6 +543,9 @@ impl App {
             Screen::Map => {
                 if let Some((_, id)) = self.tile_rects.iter().find(|(r, _)| hit(r)) {
                     let id = *id;
+                    if id == u64::MAX {
+                        return;
+                    }
                     if id == self.sel_place {
                         self.enter_place(id);
                     } else {
@@ -613,6 +666,9 @@ impl App {
         if self.screen_key(code) {
             return false;
         }
+        if self.screen() == Screen::Board && self.view == View::Ventures && self.ventures_key(code) {
+            return false;
+        }
         if self.screen() == Screen::Board && self.view == View::Wealth && self.wealth_key(code) {
             return false;
         }
@@ -642,6 +698,7 @@ impl App {
             KeyCode::Char('0') => self.board(View::Stocks),
             KeyCode::Char('t') => self.board(View::Transit),
             KeyCode::Char('$') => self.board(View::Wealth),
+            KeyCode::Char('V') => self.board(View::Ventures),
             KeyCode::Char('v') => {
                 let i = VIEWS.iter().position(|v| v.0 == self.view).unwrap_or(1).max(1);
                 let next = if i + 1 >= VIEWS.len() { 2 } else { i + 1 }.max(2);
@@ -693,13 +750,24 @@ impl App {
     fn screen_key(&mut self, code: KeyCode) -> bool {
         match self.screen() {
             Screen::Map => match code {
-                KeyCode::Right | KeyCode::Char('l') => self.map_move(1, 0),
-                KeyCode::Left | KeyCode::Char('h') => self.map_move(-1, 0),
-                KeyCode::Down | KeyCode::Char('j') => self.map_move(0, 1),
-                KeyCode::Up | KeyCode::Char('k') => self.map_move(0, -1),
+                KeyCode::Right | KeyCode::Char('l') => self.map_nav(1, 0),
+                KeyCode::Left | KeyCode::Char('h') => self.map_nav(-1, 0),
+                KeyCode::Down | KeyCode::Char('j') => self.map_nav(0, 1),
+                KeyCode::Up | KeyCode::Char('k') => self.map_nav(0, -1),
+                KeyCode::Char('g') => self.cam.cycle(),
+                KeyCode::Char(',') if self.cam.on => self.cam.rotate(-std::f32::consts::FRAC_PI_8),
+                KeyCode::Char('.') if self.cam.on => self.cam.rotate(std::f32::consts::FRAC_PI_8),
+                KeyCode::Char('+') | KeyCode::Char('=') if self.cam.on => self.cam.zoom(0.8),
+                KeyCode::Char('-') if self.cam.on => self.cam.zoom(1.25),
+                KeyCode::PageUp if self.cam.on => self.cam.tilt(0.12),
+                KeyCode::PageDown if self.cam.on => self.cam.tilt(-0.12),
+                KeyCode::Char('o') if self.cam.on => self.cam.orbit = !self.cam.orbit,
+                KeyCode::Char('r') if self.cam.on => self.cam.reset(),
+                KeyCode::Char('n') if self.cam.on => self.cam.mini = !self.cam.mini,
                 KeyCode::Enter => self.enter_place(self.sel_place),
                 KeyCode::Char('S') => self.sell_selected(),
                 KeyCode::Char('v') => self.map_overlay += 1,
+                KeyCode::Char('T') => self.show_transit = !self.show_transit,
                 _ => return false,
             },
             Screen::Inside(_) => {
@@ -779,15 +847,34 @@ impl App {
         true
     }
 
+    /// Arrow keys on the map: in 3D they follow the screen, however the view is turned.
+    fn map_nav(&mut self, dx: i32, dy: i32) {
+        let (dx, dy) = if self.cam.on { self.cam.screen_dir(dx, dy) } else { (dx, dy) };
+        self.map_move(dx, dy);
+    }
+
     fn screen(&self) -> Screen {
         *self.stack.last().unwrap_or(&Screen::Map)
     }
 
     /// Mouse wheel: scroll whatever is on screen.
-    fn wheel(&mut self, down: bool) {
+    fn wheel(&mut self, down: bool, col: u16) {
         match self.screen() {
             Screen::Inside(_) => self.panel_scroll = if down { self.panel_scroll + 3 } else { self.panel_scroll.saturating_sub(3) },
+            Screen::Map if self.cam.on => self.cam.zoom(if down { 1.12 } else { 0.89 }),
             Screen::Map => self.map_scroll = if down { self.map_scroll.saturating_add(2) } else { self.map_scroll.saturating_sub(2) },
+            // Over the detail panel the wheel scrolls it; over the list it picks a venture.
+            Screen::Board if self.view == View::Ventures && col >= self.venture_detail_x => {
+                self.page_scroll = if down { self.page_scroll.saturating_add(3) } else { self.page_scroll.saturating_sub(3) };
+            }
+            Screen::Board if self.view == View::Ventures => {
+                let n = self.ventures["ventures"].as_array().map(|a| a.len()).unwrap_or(0);
+                let old = self.venture_sel;
+                self.venture_sel = if down { (self.venture_sel + 1).min(n.saturating_sub(1)) } else { self.venture_sel.saturating_sub(1) };
+                if self.venture_sel != old {
+                    self.page_scroll = 0;
+                }
+            }
             Screen::Board if self.view == View::Wealth => {
                 let n = self.wealth["people"].as_array().map(|a| a.len()).unwrap_or(0);
                 self.wealth_sel = if down { (self.wealth_sel + 3).min(n.saturating_sub(1)) } else { self.wealth_sel.saturating_sub(3) };
@@ -906,6 +993,18 @@ impl App {
                 Span::raw(format!(" y{year:.2} {} {:02}:{:02} {sky} ", s["weekday"].as_str().unwrap_or(""), hour as u32, ((hour.fract()) * 60.0) as u32)),
                 if paused { Span::styled("ASLEEP ", Style::new().blue().bold()) } else { Span::styled("LIVING ", Style::new().green().bold()) },
                 Span::raw(format!("· 👥 {} souls · ", s["population"]["alive"])),
+                match s["river"]["state"].as_str() {
+                    Some(_) if s["river"]["ice"]["frozen"].as_bool() == Some(true) => Span::styled(format!("🧊 Danube frozen{} · ", match s["river"]["ice"]["skaters"].as_u64().unwrap_or(0) { 0 => String::new(), k => format!(" ⛸ {k}") }), Style::default().fg(Color::Rgb(200, 230, 250))),
+                    Some("foul") => Span::styled(format!("🌊 Danube foul {:.0}% · ", s["river"]["pollution"].as_f64().unwrap_or(0.0) * 100.0), Style::default().fg(Color::Rgb(200, 150, 70))),
+                    Some("murky") => Span::styled("🌊 Danube murky · ", Style::default().fg(Color::Rgb(230, 200, 70))),
+                    Some(_) => Span::styled("🌊 Danube clear · ", Style::default().fg(Color::Rgb(120, 180, 255))),
+                    None => Span::raw(""),
+                },
+                {
+                    let aqi = s["air"]["aqi"].as_f64().unwrap_or(0.0);
+                    let col = if aqi <= 50.0 { Color::Rgb(120, 210, 120) } else if aqi <= 100.0 { Color::Rgb(230, 210, 80) } else if aqi <= 150.0 { Color::Rgb(255, 150, 60) } else { Color::Rgb(240, 80, 80) };
+                    if aqi > 0.0 { Span::styled(format!("🌫 AQI {aqi:.0} · "), Style::default().fg(col)) } else { Span::raw("") }
+                },
                 Span::styled(format!("🏛 {} ({:.0}%) ", c["mayor"].as_str().unwrap_or("no mayor"), c["approval"].as_f64().unwrap_or(0.0) * 100.0), Style::new().light_yellow()),
                 Span::styled(format!("· 💰 {} ", inside::money(s["treasury"].as_f64().unwrap_or(0.0))), Style::new().light_green()),
                 Span::styled(fest, Style::new().fg(Color::Rgb(255, 170, 200))),
@@ -946,7 +1045,9 @@ impl App {
             }
         }
         let help = match self.screen() {
-            Screen::Map => " ←→↑↓/click move · Enter go inside · S sell · c people · e election · s/m/f spawn · p pause · ? help · q quit",
+            Screen::Map if self.cam.plan => " ←→↑↓/click select · Enter go inside · +/- or wheel zoom · n mini map · g 3D city · v overlay · T transit · S sell · c people · s/m/f spawn · ? help · q quit",
+            Screen::Map if self.cam.on => " ←→↑↓/click select · Enter go inside · drag or , . turn · PgUp/PgDn tilt · +/- or wheel zoom · o orbit · r reset · n mini map · g classic map · v overlay · T transit · ? help · q quit",
+            Screen::Map => " ←→↑↓/click move · Enter go inside · T transit lines · S sell · c people · e election · s/m/f spawn · p pause · ? help · q quit",
             Screen::Inside(_) => {
                 if self.inside["role"] == "school" {
                     " ↑↓ select · ←→ room/panel · Tab section · Enter open person · H hire a teacher · Esc leave · q quit"
@@ -1033,9 +1134,12 @@ impl App {
                 f.render_widget(Paragraph::new("Strike this being down? (y/N)").block(Block::bordered().border_style(Style::new().red())), r);
             }
             Mode::Help => {
-                let r = centered(f.area(), 78, 31);
+                let r = centered(f.area(), 78, 34);
                 f.render_widget(Clear, r);
                 let t = "MAP (1)     arrows/click move between buildings · Enter / click again: go inside\n\
+                         \x20           T: show / hide the transit lines legend on the map\n\
+                         \x20           3D city: drag or , . turn · PgUp/PgDn tilt · +/- or wheel zoom\n\
+                         \x20           o orbit · r reset · n mini map · g: 2D plan → 3D city → classic map\n\
                          INSIDE      you are invisible · ↑↓ people · ←→ room/panel · Tab panel section\n\
                          \x20           Enter open person · PgUp/PgDn scroll · Esc leave the building\n\
                          \x20           company: Books (profit & loss), People & pay, Shares\n\
@@ -1045,6 +1149,7 @@ impl App {
                          ELECTION (e) candidates, polls, campaign trail, past mayors\n\
                          BOARDS      3 Love · 4 Town Hall · 5 Economy · 6 Family · 7 Calendar\n\
                          \x20           8 Bank · 9 Politics · 0 Stocks · t Transit · $ Wealth\n\
+                         \x20           V Ventures: every venture, its money, staff, product, ideas\n\
                          SCROLL      mouse wheel or PgUp/PgDn · Home back to the top\n\
                          Esc         go back one screen   ·   q  close the TUI\n\n\
                          S           sell the selected shop / company\n\
@@ -1504,6 +1609,7 @@ impl App {
                 "talents: {}",
                 d["talents"].as_array().cloned().unwrap_or_default().iter().take(5).map(|t| format!("{} {}", t[0].as_str().unwrap_or(""), bar(t[1].as_f64().unwrap_or(0.0)))).collect::<Vec<_>>().join("  ")
             )).fg(Color::Rgb(150, 210, 255)),
+            Line::from(d["jealousy"].as_array().filter(|g| !g.is_empty()).map(|g| format!("jealous of: {}", g.iter().map(|x| format!("{} ({}, {:.0}%)", x["of"].as_str().unwrap_or("?"), x["why"].as_str().unwrap_or(""), x["strength"].as_f64().unwrap_or(0.0) * 100.0)).collect::<Vec<_>>().join("; "))).unwrap_or_default()).fg(Color::Rgb(160, 200, 90)),
             Line::from(d["grudges"].as_array().filter(|g| !g.is_empty()).map(|g| format!("grudges: {}", g.iter().map(|x| format!("{} ({})", x["against"].as_str().unwrap_or("?"), x["why"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("; "))).unwrap_or_default()).fg(Color::Rgb(230, 120, 120)),
             Line::from(format!(
                 "O {:.1} C {:.1} E {:.1} A {:.1} N {:.1}",
@@ -1602,7 +1708,7 @@ impl App {
         let mut spans = vec![Span::raw(" ")];
         for (i, (v, name)) in VIEWS.iter().enumerate() {
             let st = if *v == self.view { Style::new().black().on_yellow().bold() } else { Style::new().gray() };
-            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "t", "$"][i];
+            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "t", "$", "V"][i];
             spans.push(Span::styled(format!(" {key} "), if *v == self.view { st } else { Style::new().fg(Color::Yellow) }));
             spans.push(Span::styled(format!("{name} "), st));
             spans.push(Span::raw(" "));
@@ -1818,6 +1924,9 @@ impl App {
                 Span::raw(format!(" {:>2}👤 {}🪑 {}", pt["members"].as_u64().unwrap_or(0), pt["seats"].as_u64().unwrap_or(0), pt["leader"].as_str().unwrap_or("—"))),
             ]));
             lines.push(Line::from(format!("      {} — {}", pt["platform"].as_str().unwrap_or(""), pt["slogan"].as_str().unwrap_or(""))).dark_gray());
+            if let Some(f) = pt["founder"].as_str() {
+                lines.push(Line::from(format!("      founded by {f} in year {:.1}{} — {}", pt["founded"].as_f64().unwrap_or(0.0), pt["split_from"].as_str().map(|s| format!(", split from the {s}")).unwrap_or_default(), pt["why"].as_str().unwrap_or(""))).dark_gray());
+            }
         }
         lines.push(Line::from(format!("   independents: {}", p["independents"].as_u64().unwrap_or(0))).dark_gray());
         lines.push(Line::from(""));
@@ -1876,7 +1985,7 @@ impl App {
         lines.push(Line::from(""));
         lines.push(Line::from("🚌 Eden Bus Service").bold().underlined());
         if b["running"].as_bool() == Some(true) {
-            lines.push(Line::from(format!("   {} buses · {} riders today / {:.0} seats · ${:.2} a ride", b["buses"], b["riders_today"], b["seats"].as_f64().unwrap_or(0.0), b["fare"].as_f64().unwrap_or(0.0))));
+            lines.push(Line::from(format!("   {} buses (target {}) · {} riders today / {:.0} seats · ${:.2} a ride", b["buses"], t["bus_target"], b["riders_today"], b["seats"].as_f64().unwrap_or(0.0), b["fare"].as_f64().unwrap_or(0.0))));
             let ds: Vec<String> = b["drivers"].as_array().cloned().unwrap_or_default().iter().filter_map(|d| d.as_str().map(String::from)).collect();
             lines.push(Line::from(format!("   drivers: {}", ds.join(", "))).dark_gray());
         } else {
@@ -1891,6 +2000,25 @@ impl App {
                 lines.push(Line::from(format!("   🚧 under construction {} {:.0}%", bar(pct.min(1.0)), pct * 100.0)).light_yellow());
             }
             _ => lines.push(Line::from(format!("   not yet — needs {} people, busy roads or buses, and ${:.0}k in the treasury to start", m["starts_at_population"], m["cost"].as_f64().unwrap_or(0.0) / 2000.0 + 10.0)).dark_gray()),
+        }
+        if let Some(ls) = t["lines"].as_array().filter(|l| !l.is_empty()) {
+            lines.push(Line::from(""));
+            lines.push(Line::from("🚉 Lines").bold().underlined());
+            for l in ls {
+                let col = match l["color"].as_str().unwrap_or("") { "yellow" => Color::Rgb(250, 210, 40), "red" => Color::Rgb(230, 60, 60), "blue" => Color::Rgb(70, 130, 240), "green" => Color::Rgb(60, 190, 100), _ => Color::White };
+                let stage = match l["stage"].as_str().unwrap_or("") {
+                    "open" => format!("{} riders / {} a day", l["riders_today"], l["capacity"]),
+                    "building" => format!("🚧 {} {:.0}%", bar(l["built_pct"].as_f64().unwrap_or(0.0)), l["built_pct"].as_f64().unwrap_or(0.0) * 100.0),
+                    _ => format!("planned — from {} people", l["needs_population"]),
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(format!("   {:<4}", l["id"].as_str().unwrap_or("")), Style::new().fg(Color::Black).bg(col).bold()),
+                    Span::styled(format!(" {:<22}", l["name"].as_str().unwrap_or("")), Style::new().fg(col)),
+                    Span::raw(stage),
+                ]));
+                let st: Vec<String> = l["stations"].as_array().cloned().unwrap_or_default().iter().filter_map(|x| x.as_str().map(String::from)).collect();
+                lines.push(Line::from(format!("        {}", st.join(" · "))).dark_gray());
+            }
         }
         lines.push(Line::from(""));
         lines.push(Line::from("🧭 How people get to work").bold().underlined());
@@ -1960,6 +2088,28 @@ impl App {
             ]));
             let holders: Vec<String> = l["top_holders"].as_array().cloned().unwrap_or_default().iter().take(3).map(|h| format!("{} {}", h[0].as_str().unwrap_or(""), h[1])).collect();
             lines.push(Line::from(format!("      listed y{:.2} at ${:.2} · fair ${:.2} · {} unsold · holders: {}", l["listed"].as_f64().unwrap_or(0.0), l["ipo_price"].as_f64().unwrap_or(0.0), l["fair_value"].as_f64().unwrap_or(0.0), l["unsold_ipo_shares"], holders.join(", "))).dark_gray());
+        }
+        let s = &m["sales_30d"];
+        if s["days"].as_f64().unwrap_or(0.0) > 0.0 {
+            let g = |k: &str| s[k].as_f64().unwrap_or(0.0);
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!("🔻 Who's selling (last {:.0} days)", g("days"))).bold().underlined());
+            lines.push(Line::from(format!("   {:.0} sales · {:.0} shares · ${:.0} · {} ${:.0} · {:.0} to pay bills, {:.0} taking profit, {:.0} in a panic", g("sellers"), g("shares"), g("value"), if g("gain") >= 0.0 { "gained" } else { "lost" }, g("gain").abs(), g("bills"), g("profit"), g("panic"))));
+            if g("stuck") > 0.0 {
+                lines.push(Line::from(format!("   {:.0} tries to sell (${:.0}) couldn't sell to the exchange — they left sell orders for other investors", g("stuck"), g("stuck_value"))).yellow());
+            }
+            let w = m["waiting_sales"].as_array().cloned().unwrap_or_default();
+            if !w.is_empty() {
+                let v: f64 = w.iter().map(|x| x["value"].as_f64().unwrap_or(0.0)).sum();
+                lines.push(Line::from(format!("   ⏳ {} sell orders waiting for a buyer · ${v:.0}", w.len())).dark_gray());
+            }
+            for x in m["recent_sales"].as_array().cloned().unwrap_or_default().iter().take(8) {
+                let gain = x["gain"].as_f64().unwrap_or(0.0);
+                lines.push(Line::from(vec![
+                    Span::raw(format!("   y{:.2} {} sold {} {} @ ${:.2} ({}) ", x["year"].as_f64().unwrap_or(0.0), x["seller"].as_str().unwrap_or(""), x["qty"], x["company"].as_str().unwrap_or(""), x["price"].as_f64().unwrap_or(0.0), x["why"].as_str().unwrap_or(""))),
+                    Span::styled(format!("{}${:.0}", if gain >= 0.0 { "+" } else { "-" }, gain.abs()), Style::new().fg(if gain >= 0.0 { Color::LightGreen } else { Color::LightRed })),
+                ]));
+            }
         }
         lines.push(Line::from(""));
         lines.push(Line::from("💼 Biggest investors").bold().underlined());
@@ -2208,8 +2358,8 @@ fn ev_color(k: &str) -> Color {
         "love" | "wedding" | "engagement" | "birth" => Color::LightMagenta,
         "death" | "accident" | "heartbreak" | "grief" | "divorce" | "breakup" | "rejection" | "alimony_missed" | "evicted" | "rent_missed" | "support_missed" | "jailed" => Color::LightRed,
         "protest" | "petition" | "no_confidence" | "veto" | "protest_scuffle" | "budget_warning" | "budget_cut" | "budget_report" => Color::Rgb(255, 150, 60),
-        "law_passed" | "law_repealed" | "council_elected" | "veto_overridden" | "acting_mayor" | "parties_formed" => Color::Rgb(120, 180, 255),
-        "party_joined" | "party_switch" | "motion_failed" | "petition_failed" | "no_confidence_failed" => Color::Rgb(150, 160, 200),
+        "law_passed" | "law_repealed" | "council_elected" | "veto_overridden" | "acting_mayor" | "parties_formed" | "party_founded" => Color::Rgb(120, 180, 255),
+        "party_joined" | "party_failed" | "party_dissolved" | "party_switch" | "motion_failed" | "petition_failed" | "no_confidence_failed" => Color::Rgb(150, 160, 200),
         "case_filed" | "verdict" | "settled" | "lawyer_hired" | "judge_appointed" | "court_opened" | "released" => Color::LightMagenta,
         "police_founded" | "police_hired" | "police_solved" => Color::Rgb(90, 140, 255),
         "police_cut" | "police_dismissed" | "cold_case" => Color::Rgb(120, 130, 170),
@@ -2263,6 +2413,7 @@ struct Fetched {
     view_events: Option<Value>,
     market: Option<Value>,
     wealth: Option<Value>,
+    ventures: Option<Value>,
     growth: Option<Value>,
     transit: Option<Value>,
     bank: Option<Value>,
@@ -2313,6 +2464,7 @@ fn fetch(c: &Client, p: &Params) -> Fetched {
         View::Politics => Some(POL_KINDS),
         View::Stocks => Some(STOCK_KINDS),
         View::Transit => Some(TRANSIT_KINDS),
+        View::Ventures => Some(ventures::VENTURE_KINDS),
         _ => None,
     } };
     if let Some(k) = kinds {
@@ -2326,6 +2478,9 @@ fn fetch(c: &Client, p: &Params) -> Fetched {
     }
     if p.view == View::Wealth && p.screen == Screen::Board {
         f.wealth = c.get("/wealth").ok();
+    }
+    if p.view == View::Ventures && p.screen == Screen::Board {
+        f.ventures = c.get("/ventures").ok();
     }
     if p.view == View::Transit {
         f.transit = c.get("/transit").ok();

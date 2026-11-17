@@ -47,12 +47,14 @@ pub struct Case {
 
 impl Case {
     fn criminal(&self) -> bool {
-        matches!(self.kind.as_str(), "theft" | "assault" | "harassment" | "disorder")
+        matches!(self.kind.as_str(), "theft" | "assault" | "harassment" | "disorder" | "murder" | "attempted_murder")
     }
     fn label(&self) -> &'static str {
         match self.kind.as_str() {
             "theft" => "theft",
             "assault" => "assault",
+            "murder" => "murder",
+            "attempted_murder" => "attempted murder",
             "harassment" => "harassment",
             "disorder" => "public disorder",
             "rent" => "unpaid rent",
@@ -98,7 +100,7 @@ impl World {
 
     /// The mayor and the judge hold office; nobody poaches them for other jobs.
     pub fn is_official(&self, id: AgentId) -> bool {
-        self.civic.mayor == Some(id) || self.is_judge(id) || self.civic.police.contains(&id) || self.civic.transit.drivers.contains(&id) || self.civic.mill.crew.contains(&id) || self.is_teacher(id) || self.is_tech_staff(id) || self.is_venture_staff(id)
+        self.civic.mayor == Some(id) || self.is_judge(id) || self.civic.police.contains(&id) || self.civic.utilities.power.staff.contains(&id) || self.civic.utilities.water.staff.contains(&id) || self.civic.utilities.waste.board.staff.contains(&id) || self.civic.utilities.fire.staff.contains(&id) || self.civic.transit.drivers.contains(&id) || self.civic.mill.crew.contains(&id) || self.is_teacher(id) || self.is_tech_staff(id) || self.is_venture_staff(id) || self.is_rail_staff(id) || self.is_tourism_staff(id)
     }
 
     pub fn in_jail(&self, id: AgentId) -> bool {
@@ -223,6 +225,8 @@ impl World {
         match (kind, target) {
             ("theft_caught", Some(v)) => self.file_case("theft", Some(v), actor, n("amount"), 0.85),
             ("bar_fight", Some(v)) if chance(wants_justice(self, v)) => self.file_case("assault", Some(v), actor, 100.0, 0.6),
+            ("jealous_fight", Some(v)) if chance(0.4 + wants_justice(self, v)) => self.file_case("assault", Some(v), actor, 300.0, 0.75),
+            ("jealous_sabotage", Some(v)) if chance(0.3 + wants_justice(self, v)) => self.file_case("disorder", Some(v), actor, 500.0, 0.6),
             ("revenge", Some(v)) if chance(0.5 * wants_justice(self, v)) => self.file_case("harassment", Some(v), actor, 80.0, 0.45),
             ("evicted", Some(owner)) if chance(0.6) => self.file_case("rent", Some(owner), actor, n("rent") * 30.0, 0.95),
             ("alimony_missed" | "support_missed", Some(payee)) if n("arrears") > 100.0 && !self.civic.garnish.contains_key(&actor) && chance(0.5) => self.file_case("support", Some(payee), actor, n("arrears"), 0.95),
@@ -249,6 +253,8 @@ impl World {
     /// Once a day: appoint a judge if needed, settle or hear due cases, release prisoners.
     pub(super) fn court_day(&mut self) {
         self.ensure_courthouse();
+        self.ensure_named("Royal Palace", PlaceKind::Park, "The Royal Palace on Castle Hill opens its gates: anyone may stroll its courtyards and along the bastion walls above the river.");
+        self.ensure_named("Danube River Cruise", PlaceKind::Park, "The Danube River Cruise opens on Margaret Island: sightseeing boats glide past the Royal Palace, the Parliament and the lit bridges, and anyone may hop aboard on a free afternoon.");
         let court = self.courthouse();
         let judge_ok = self.civic.judge.and_then(|j| self.agents.get(&j)).map(|a| a.alive() && a.age_years < 70.0).unwrap_or(false);
         if !judge_ok {
@@ -514,7 +520,11 @@ impl World {
             e.0 = payee;
             e.1 += short;
         }
-        let jail_days = if c.criminal() && priors >= 1.0 {
+        let jail_days = if c.kind == "murder" {
+            365.0 * rand::random_range(15..=25) as f64
+        } else if c.kind == "attempted_murder" {
+            365.0 * rand::random_range(3..=7) as f64
+        } else if c.criminal() && priors >= 1.0 {
             (3.0 + 4.0 * priors).min(30.0)
         } else if short > 50.0 && c.criminal() {
             (short / 40.0).clamp(2.0, 14.0).round()

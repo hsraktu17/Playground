@@ -31,6 +31,10 @@ const METRO_BUILD_DAYS: f64 = 365.0;
 const METRO_FARE: f64 = 1.0;
 const METRO_UPKEEP: f64 = 60.0;
 const DRIVER_PAY: f64 = 6.0;
+/// The Danube ferry: cheap boats between the banks, built on its own as soon
+/// as the town is big enough, without waiting for the metro.
+const FERRY_COST: f64 = 20_000.0;
+const FERRY_POP: usize = 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Commute {
@@ -39,6 +43,9 @@ pub enum Commute {
     Bike,
     Bus,
     Metro,
+    Tram,
+    Rail,
+    Ferry,
 }
 
 impl Commute {
@@ -48,6 +55,9 @@ impl Commute {
             Commute::Bike => "cycles",
             Commute::Bus => "takes the bus",
             Commute::Metro => "takes the metro",
+            Commute::Tram => "takes the tram",
+            Commute::Rail => "takes the HÉV",
+            Commute::Ferry => "takes the Danube ferry",
         }
     }
 }
@@ -82,6 +92,65 @@ pub struct Transit {
     pub riders_today: (u32, u32),
     #[serde(default)]
     pub fares_total: f64,
+    /// Metro, tram and suburban rail lines (Budapest-style).
+    #[serde(default)]
+    pub lines: Vec<TransitLine>,
+    /// Weekday bus riders, smoothed — sizes the fleet.
+    #[serde(default)]
+    pub bus_demand: f64,
+    /// The mainline railway and Eden Keleti station (railway.rs).
+    #[serde(default)]
+    pub rail: super::railway::Railway,
+    /// Traffic lights and zebra crossings (railway.rs).
+    #[serde(default)]
+    pub signals: super::railway::Signals,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TransitLine {
+    pub id: String,
+    pub name: String,
+    /// "metro", "tram" or "suburban".
+    pub kind: String,
+    pub color: String,
+    pub stations: Vec<String>,
+    /// "planned", "building" or "open".
+    pub stage: String,
+    pub cost: f64,
+    pub build_days: f64,
+    #[serde(default)]
+    pub spent: f64,
+    #[serde(default)]
+    pub started: Option<f64>,
+    #[serde(default)]
+    pub opened: Option<f64>,
+    /// Riders a day it can carry comfortably.
+    pub capacity: u32,
+    #[serde(default)]
+    pub riders_today: u32,
+    /// Population at which Town Hall will consider building it.
+    pub needs_pop: usize,
+}
+
+/// Eden's network plan, in the order Town Hall builds it.
+fn network_plan() -> Vec<TransitLine> {
+    let l = |id: &str, name: &str, kind: &str, color: &str, st: &[&str], cost: f64, days: f64, cap: u32, pop: usize| TransitLine {
+        id: id.into(), name: name.into(), kind: kind.into(), color: color.into(), stations: st.iter().map(|x| x.to_string()).collect(), stage: "planned".into(), cost, build_days: days, capacity: cap, needs_pop: pop, ..Default::default()
+    };
+    vec![
+        l("M1", "Millennium Line", "metro", "yellow", &["Founders' Square", "Andrássy Avenue", "Opera", "Oktogon", "Heroes' Square", "City Park"], METRO_COST, METRO_BUILD_DAYS, 150, METRO_POP),
+        l("M2", "Danube Line", "metro", "red", &["Castle Hill", "Batthyány Square", "Kossuth Square", "Founders' Square", "Astoria", "Keleti"], 150_000.0, 300.0, 160, 180),
+        l("4/6", "Grand Ring Tram", "tram", "yellow", &["Margaret Bridge", "Jászai Mari Square", "Oktogon", "Blaha Lujza Square", "Corvin", "Petőfi Bridge"], 60_000.0, 150.0, 140, 220),
+        l("M3", "North–South Line", "metro", "blue", &["Újpest", "Lehel Market", "Founders' Square", "Kálvin Square", "Corvin", "Kőbánya"], 180_000.0, 330.0, 170, 280),
+        l("H5", "HÉV Suburban Railway", "suburban", "green", &["Batthyány Square", "Óbuda", "Old Mill Workshop", "Eden Airport"], 120_000.0, 240.0, 120, 320),
+        l("D11", "Danube Ferry", "ferry", "cyan", &["Rómaifürdő", "Margaret Island", "Batthyány Square", "Vigadó Square", "Fővám Square", "Csepel"], FERRY_COST, 60.0, 80, FERRY_POP),
+        l("M4", "Buda–Pest Line", "metro", "green", &["Buda Villas", "Gellért Hill", "Liberty Bridge", "Fővám Square", "Kálvin Square", "Keleti"], 200_000.0, 360.0, 170, 380),
+    ]
+}
+
+/// Share of homes within walking distance of a station, by metro lines open.
+fn metro_coverage(n: usize) -> f64 {
+    [0.0, 0.6, 0.75, 0.86, 0.94][n.min(4)]
 }
 
 impl World {
@@ -102,10 +171,25 @@ impl World {
     fn choose_commute(&self, id: AgentId) -> Commute {
         let t = &self.civic.transit;
         let Some(a) = self.agents.get(&id) else { return Commute::Walk };
-        // The metro line serves about 60% of homes.
-        let near_station = (id.wrapping_mul(2654435761) >> 7) % 10 < 6;
-        if t.metro_open.is_some() && near_station && a.money > 20.0 {
+        // Each metro line opened brings a station closer to more homes.
+        let spot = ((id.wrapping_mul(2654435761) >> 7) % 1000) as f64 / 1000.0;
+        let metros = t.lines.iter().filter(|l| l.kind == "metro" && l.stage == "open").count();
+        let metros = if metros == 0 && t.metro_open.is_some() { 1 } else { metros };
+        if spot < metro_coverage(metros) && a.money > 20.0 {
             return Commute::Metro;
+        }
+        let open = |k: &str| t.lines.iter().any(|l| l.kind == k && l.stage == "open");
+        // The Grand Ring tram serves the inner districts, the HÉV the edge of town.
+        let spot2 = ((id.wrapping_mul(97531) >> 5) % 1000) as f64 / 1000.0;
+        if open("tram") && spot2 < 0.5 && a.money > 10.0 {
+            return Commute::Tram;
+        }
+        // Riverside homes take the ferry across the Danube on dry days.
+        if open("ferry") && (0.5..0.62).contains(&spot2) && a.money > 5.0 && !self.is_rainy() {
+            return Commute::Ferry;
+        }
+        if open("suburban") && spot2 >= 0.62 && a.money > 15.0 {
+            return Commute::Rail;
         }
         let bike = self.owns(id, Field::Transport);
         let buses_running = t.buses > 0 && !t.drivers.is_empty();
@@ -134,6 +218,9 @@ impl World {
             Commute::Bike => 0.7 * road * jam.min(1.1),
             Commute::Bus => 0.8 * jam,
             Commute::Metro => 0.6,
+            Commute::Tram => 0.75,
+            Commute::Rail => 0.65,
+            Commute::Ferry => 0.55,
         }
     }
 
@@ -143,9 +230,12 @@ impl World {
         let road = if t.roads_built { 0.8 + 0.6 * (1.0 - t.road_quality) } else { 1.0 };
         let traffic = 1.0 + 0.2 * (t.congestion - 0.8).max(0.0);
         match self.commute_of(id) {
-            Commute::Metro => 0.7,
-            Commute::Bus => 0.85 * road,
-            _ => road * traffic,
+            Commute::Metro | Commute::Rail => 0.7,
+            Commute::Ferry => 0.6,
+            Commute::Tram => 0.8,
+            Commute::Bus => 0.85 * road * self.signal_risk(false),
+            Commute::Walk => road * traffic * self.signal_risk(true),
+            Commute::Bike => road * traffic * self.signal_risk(false),
         }
     }
 
@@ -184,20 +274,35 @@ impl World {
             .filter(|a| a.alive() && a.is_adult() && a.workplace.is_some() && a.jailed_until <= self.year && !self.in_rehab(a.id) && !self.on_pub_patrol(a.id))
             .map(|a| a.id)
             .collect();
+        self.network_migrate();
         let (mut road_users, mut bus, mut metro) = (0u32, 0u32, 0u32);
         let mut fares = 0.0;
+        let open_metros: Vec<usize> = (0..self.civic.transit.lines.len()).filter(|&i| self.civic.transit.lines[i].kind == "metro" && self.civic.transit.lines[i].stage == "open").collect();
+        for l in self.civic.transit.lines.iter_mut() {
+            l.riders_today = 0;
+        }
         for w in &workers {
             let m = self.choose_commute(*w);
             self.civic.transit.modes.insert(*w, m);
+            let line = match m {
+                Commute::Metro if !open_metros.is_empty() => Some(open_metros[((*w).wrapping_mul(40503) >> 4) as usize % open_metros.len()]),
+                Commute::Tram => self.civic.transit.lines.iter().position(|l| l.kind == "tram" && l.stage == "open"),
+                Commute::Rail => self.civic.transit.lines.iter().position(|l| l.kind == "suburban" && l.stage == "open"),
+                Commute::Ferry => self.civic.transit.lines.iter().position(|l| l.kind == "ferry" && l.stage == "open"),
+                _ => None,
+            };
+            if let Some(li) = line {
+                self.civic.transit.lines[li].riders_today += 1;
+            }
             match m {
                 Commute::Bus => bus += 1,
-                Commute::Metro => metro += 1,
+                Commute::Metro | Commute::Tram | Commute::Rail | Commute::Ferry => metro += 1,
                 _ => road_users += 1,
             }
             if weekday {
                 let fare = match m {
-                    Commute::Bus => BUS_FARE * 2.0,
-                    Commute::Metro => METRO_FARE * 2.0,
+                    Commute::Bus | Commute::Tram | Commute::Ferry => BUS_FARE * 2.0,
+                    Commute::Metro | Commute::Rail => METRO_FARE * 2.0,
                     _ => 0.0,
                 };
                 if fare > 0.0 {
@@ -215,10 +320,11 @@ impl World {
             self.civic.transit.fares_total += fares;
         }
         self.civic.transit.riders_today = (bus, metro);
+        self.railway_and_signals_day(road_users);
         if self.civic.transit.roads_built {
             // Buses take up road space too, but move far more people.
             let load = road_users as f64 + 0.15 * bus as f64;
-            let cap = self.civic.transit.lanes as f64 * 20.0;
+            let cap = self.civic.transit.lanes as f64 * 20.0 * self.signal_flow();
             self.civic.transit.congestion = load / cap;
             let wear = 0.0005 * (0.5 + self.civic.transit.congestion) + 0.0001 * self.civic.transit.buses as f64;
             self.civic.transit.road_quality = (self.civic.transit.road_quality - wear).max(0.0);
@@ -289,26 +395,36 @@ impl World {
             }
             // Bus upkeep.
             self.book("bus upkeep", -1.5 * self.civic.transit.buses as f64);
+            // The fleet follows demand: enough buses for weekday riders to sit.
+            if weekday {
+                let d = &mut self.civic.transit.bus_demand;
+                *d = if *d <= 0.0 { bus as f64 } else { *d * 0.9 + bus as f64 * 0.1 };
+            }
             let seats = self.civic.transit.buses as f64 * BUS_SEATS;
-            if bus as f64 > seats * 0.9 && weekday {
+            let want = (self.civic.transit.bus_demand / (BUS_SEATS * 0.85)).ceil() as u32;
+            if bus as f64 > seats && weekday {
                 self.civic.transit.crowded_days += 1;
-                if self.civic.transit.crowded_days == 10 {
+                if self.civic.transit.crowded_days % 20 == 1 {
                     let depot = self.depot();
                     self.log("bus_crowded", GOD_ID, None, depot, format!("Eden's buses are packed: {bus} riders squeezing into seats for {seats:.0}. Commuters are standing in the aisles."), json!({"riders": bus}));
                 }
-                if self.civic.transit.crowded_days >= 25 && self.civic.treasury > BUS_COST + 3000.0 {
-                    self.book("buses", -BUS_COST);
-                    self.civic.transit.buses += 1;
+            }
+            // Once a week Town Hall buys what's missing (up to 4 at a time).
+            if (self.day_number() as u64) % 7 == 0 && want > self.civic.transit.buses {
+                let add = (want - self.civic.transit.buses).min(4);
+                let cost = BUS_COST * add as f64;
+                if self.civic.treasury > cost + 20_000.0 {
+                    self.book("buses", -cost);
+                    self.civic.transit.buses += add;
                     self.civic.transit.crowded_days = 0;
                     let n = self.civic.transit.buses;
                     let depot = self.depot();
-                    self.log("bus_added", GOD_ID, self.civic.mayor, depot, format!("{by} bought another bus for ${BUS_COST:.0} — Eden now runs {n}."), json!({"buses": n}));
+                    self.log("bus_added", GOD_ID, self.civic.mayor, depot, format!("{by} bought {add} more bus{} for ${cost:.0} — Eden now runs {n}, enough seats for {:.0} riders.", if add == 1 { "" } else { "es" }, n as f64 * BUS_SEATS), json!({"buses": n}));
                 }
-            } else {
-                self.civic.transit.crowded_days = self.civic.transit.crowded_days.saturating_sub(1);
             }
         }
-        // --- Subway ---
+        self.lines_day();
+        // --- Subway (M1) ---
         if self.civic.transit.metro_open.is_none() {
             match self.civic.transit.metro_started {
                 None => {
@@ -335,6 +451,11 @@ impl World {
                     if pct >= 1.0 {
                         self.ensure_named(METRO, PlaceKind::Office, "Eden Metro Central Station opens under Market Street.");
                         self.civic.transit.metro_open = Some(self.year);
+                        if let Some(m1) = self.civic.transit.lines.first_mut() {
+                            m1.stage = "open".into();
+                            m1.opened = Some(self.year);
+                            m1.spent = m1.cost;
+                        }
                         let st = self.metro_station();
                         self.log("metro_opened", GOD_ID, self.civic.mayor, st, format!("The Eden Metro is open! Trains under Market Street every few minutes, ${METRO_FARE:.0} a ride — the fastest, safest way across town, serving most neighbourhoods."), json!({}));
                         if let Some(m) = self.civic.mayor {
@@ -343,6 +464,116 @@ impl World {
                     }
                 }
             }
+        }
+    }
+
+    /// Once: set up the network plan, with the metro Eden already has as M1.
+    fn network_migrate(&mut self) {
+        if !self.civic.transit.lines.is_empty() {
+            // Networks planned before the ferry existed get it added.
+            if !self.civic.transit.lines.iter().any(|l| l.kind == "ferry") {
+                if let Some(f) = network_plan().into_iter().find(|l| l.kind == "ferry") {
+                    let at = self.civic.transit.lines.len().min(5);
+                    self.civic.transit.lines.insert(at, f);
+                }
+            }
+            return;
+        }
+        let t = &mut self.civic.transit;
+        t.lines = network_plan();
+        let m1 = &mut t.lines[0];
+        if let Some(o) = t.metro_open {
+            m1.stage = "open".into();
+            m1.opened = Some(o);
+            m1.spent = m1.cost;
+            m1.started = t.metro_started;
+        } else if t.metro_started.is_some() {
+            m1.stage = "building".into();
+            m1.started = t.metro_started;
+            m1.spent = t.metro_spent;
+        }
+    }
+
+    /// New lines: Town Hall builds the next one in the plan when the town is
+    /// big enough and the trains (or buses) are full, one at a time.
+    fn lines_day(&mut self) {
+        let th = self.town_hall_place();
+        let by = self.civic.mayor.map(|m| format!("Mayor {}", self.name(m))).unwrap_or_else(|| "Town Hall".into());
+        let pop = self.alive_count();
+        self.ferry_day(&by, th, pop);
+        // M1 is still built the old way (transit_day's subway section).
+        let Some(i) = (1..self.civic.transit.lines.len()).find(|&i| self.civic.transit.lines[i].stage != "open" && self.civic.transit.lines[i].kind != "ferry") else { return };
+        let l = self.civic.transit.lines[i].clone();
+        let what = match l.kind.as_str() { "ferry" => "ferry line", "tram" => "tram line", "suburban" => "suburban railway", _ => "metro line" };
+        if l.stage == "planned" {
+            if self.civic.transit.metro_open.is_none() || pop < l.needs_pop {
+                return;
+            }
+            let t = &self.civic.transit;
+            let rail_full = t.lines.iter().filter(|x| x.stage == "open").any(|x| x.riders_today as f64 > x.capacity as f64 * 0.85);
+            let busy = rail_full || t.crowded_days > 5 || t.congestion > 0.9 || pop >= l.needs_pop + 60;
+            if busy && self.civic.treasury > l.cost * 0.5 + 20_000.0 {
+                let lm = &mut self.civic.transit.lines[i];
+                lm.stage = "building".into();
+                lm.started = Some(self.year);
+                self.log("line_approved", GOD_ID, self.civic.mayor, th, format!("{by} approved {} — the {} ({what}, {} stations: {}), about {:.0} days of work and ${:.0}.", l.id, l.name, l.stations.len(), l.stations.join(" – "), l.build_days, l.cost), json!({"line": l.id}));
+            }
+            return;
+        }
+        let daily = l.cost / l.build_days;
+        if self.civic.treasury > daily + 5000.0 {
+            self.book("transit construction", -daily * self.works_discount());
+            self.civic.transit.lines[i].spent += daily;
+        } else if chance(0.03) {
+            self.log("line_stalled", GOD_ID, None, th, format!("Work on {} stalled — Town Hall is short of money ({:.0}% built).", l.id, 100.0 * l.spent / l.cost), json!({"line": l.id}));
+        }
+        let lm = &self.civic.transit.lines[i];
+        let pct = lm.spent / lm.cost;
+        let days = ((self.year - lm.started.unwrap_or(self.year)) * 365.0) as u64;
+        if days > 0 && days % 90 == 0 && pct < 1.0 && chance(0.5) {
+            self.log("line_progress", GOD_ID, None, th, format!("{} {} is {:.0}% built.", l.id, l.name, pct * 100.0), json!({"line": l.id, "pct": pct}));
+        }
+        if pct >= 1.0 {
+            let lm = &mut self.civic.transit.lines[i];
+            lm.stage = "open".into();
+            lm.opened = Some(self.year);
+            let st = self.metro_station();
+            let fare = if l.kind == "tram" { BUS_FARE } else { METRO_FARE };
+            self.log("line_opened", GOD_ID, self.civic.mayor, st, format!("{} {} is open! {} stations from {} to {}, ${fare:.2} a ride.", l.id, l.name, l.stations.len(), l.stations.first().cloned().unwrap_or_default(), l.stations.last().cloned().unwrap_or_default()), json!({"line": l.id}));
+            if let Some(m) = self.civic.mayor {
+                self.feel(m, "proud");
+            }
+        }
+    }
+
+    /// The Danube ferry: Town Hall buys boats and builds piers once the town
+    /// reaches FERRY_POP, independent of the metro queue.
+    fn ferry_day(&mut self, by: &str, th: Option<u32>, pop: usize) {
+        let Some(i) = self.civic.transit.lines.iter().position(|l| l.kind == "ferry") else { return };
+        let l = self.civic.transit.lines[i].clone();
+        match l.stage.as_str() {
+            "planned" => {
+                if pop >= l.needs_pop && self.civic.treasury > l.cost * 0.5 + 5000.0 {
+                    let lm = &mut self.civic.transit.lines[i];
+                    lm.stage = "building".into();
+                    lm.started = Some(self.year);
+                    self.log("line_approved", GOD_ID, self.civic.mayor, th, format!("{by} approved {} — the {}: boats and {} piers along the Danube ({}), about {:.0} days of work and ${:.0}.", l.id, l.name, l.stations.len(), l.stations.join(" – "), l.build_days, l.cost), json!({"line": l.id}));
+                }
+            }
+            "building" => {
+                let daily = l.cost / l.build_days;
+                if self.civic.treasury > daily + 2000.0 {
+                    self.book("transit construction", -daily * self.works_discount());
+                    self.civic.transit.lines[i].spent += daily;
+                }
+                if self.civic.transit.lines[i].spent >= l.cost {
+                    let lm = &mut self.civic.transit.lines[i];
+                    lm.stage = "open".into();
+                    lm.opened = Some(self.year);
+                    self.log("line_opened", GOD_ID, self.civic.mayor, th, format!("{} {} is running! Boats cross the Danube between {} piers, from {} to {}, ${BUS_FARE:.2} a ride.", l.id, l.name, l.stations.len(), l.stations.first().cloned().unwrap_or_default(), l.stations.last().cloned().unwrap_or_default()), json!({"line": l.id}));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -405,6 +636,9 @@ impl World {
         match self.civic.transit.modes.get(&me) {
             Some(Commute::Bus) => "You take the bus to work ($1 a day).\n".into(),
             Some(Commute::Metro) => "You take the metro to work ($2 a day).\n".into(),
+            Some(Commute::Tram) => "You take the Grand Ring tram to work ($1 a day).\n".into(),
+            Some(Commute::Rail) => "You take the HÉV suburban train to work ($2 a day).\n".into(),
+            Some(Commute::Ferry) => "You take the Danube ferry across the river to work ($1 a day), watching the bridges go by.\n".into(),
             Some(Commute::Walk) if self.civic.transit.road_quality < 0.4 && self.civic.transit.roads_built => "You walk to work on potholed roads.\n".into(),
             _ => String::new(),
         }
@@ -429,6 +663,8 @@ impl World {
             "bus": {"running": t.buses > 0, "buses": t.buses, "since": t.bus_since, "drivers": t.drivers.iter().map(|d| self.name(*d)).collect::<Vec<_>>(), "riders_today": t.riders_today.0, "seats": t.buses as f64 * BUS_SEATS, "fare": BUS_FARE, "starts_at_population": BUS_POP},
             "metro": {"stage": stage, "started": t.metro_started, "built_pct": t.metro_spent / METRO_COST, "opened": t.metro_open, "riders_today": t.riders_today.1, "fare": METRO_FARE, "cost": METRO_COST, "starts_at_population": METRO_POP},
             "commutes": counts,
+            "lines": t.lines.iter().map(|l| json!({"id": l.id, "name": l.name, "kind": l.kind, "color": l.color, "stage": l.stage, "stations": l.stations, "riders_today": l.riders_today, "capacity": l.capacity, "built_pct": (l.spent / l.cost).min(1.0), "opened": l.opened, "started": l.started, "cost": l.cost, "needs_population": l.needs_pop})).collect::<Vec<_>>(),
+            "bus_target": (t.bus_demand / (BUS_SEATS * 0.85)).ceil(),
             "old_mill": self.mill_json(),
             "fares_last_30_days": self.books(30).0.iter().find(|x| x.0 == "transit fares").map(|x| x.1).unwrap_or(0.0),
         })

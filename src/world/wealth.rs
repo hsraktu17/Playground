@@ -33,8 +33,9 @@ impl World {
             .map(|v| {
                 let mut s = 0.0;
                 if v.owner == id {
-                    s += 1.0 - v.partner_share - v.town_share;
+                    s += 1.0 - v.partner_share - v.town_share - v.backers.values().sum::<f64>();
                 }
+                s += v.backers.get(&id).copied().unwrap_or(0.0);
                 if v.partner == Some(id) {
                     s += v.partner_share;
                 }

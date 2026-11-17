@@ -286,6 +286,9 @@ pub struct Agent {
     /// Psyche & body.
     #[serde(default)]
     pub grudges: BTreeMap<AgentId, (f32, String)>,
+    /// Who they're jealous of, how much (0..1) and why (jealousy.rs).
+    #[serde(default)]
+    pub jealousy: BTreeMap<AgentId, (f32, String)>,
     #[serde(default)]
     pub crisis_until: f64,
     #[serde(default)]

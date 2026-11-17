@@ -576,6 +576,6 @@ impl World {
         for (c, (_, why)) in g.into_iter().take(2) {
             s += &format!("You hold a grudge against {} for {why}.\n", self.name(*c));
         }
-        s
+        s + &self.jealousy_lines(me)
     }
 }

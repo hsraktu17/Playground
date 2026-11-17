@@ -93,6 +93,8 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
 
     // ---- http ----
     let router = Router::new()
+        .route("/", get(city_page))
+        .route("/city", get(city_page))
         .route("/status", get(status))
         .route("/agents", get(agents))
         .route("/agents/{id}", get(agent_detail))
@@ -117,6 +119,9 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/bank", get(bank))
         .route("/court", get(court))
         .route("/police", get(police))
+        .route("/utilities", get(utilities))
+        .route("/land_prices", get(land_prices))
+        .route("/mountains", get(mountains))
         .route("/growth", get(growth))
         .route("/market", get(market))
         .route("/gdp", get(gdp))
@@ -134,6 +139,8 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/school/recruit", post(recruit_teachers))
         .route("/school/release_weak", post(release_weak_teachers))
         .route("/growth_plan", get(growth_plan).post(set_growth_plan))
+        .route("/airport_buyout", post(airport_buyout))
+        .route("/airport_bonds", post(airport_bonds))
         .route("/election", get(election))
         .route("/techlab", get(techlab))
         .route("/ventures", get(ventures))
@@ -293,6 +300,8 @@ async fn status(State(app): State<App>) -> R {
                          "discoveries": w.projects.values().filter(|p| p.status == ProjectStatus::Succeeded).count(),
                          "failed": w.projects.values().filter(|p| p.status == ProjectStatus::Failed).count()},
             "events": w.next_event - 1,
+            "river": w.river_state().map(|(p, word)| json!({"pollution": p, "state": word, "ice": w.ice_state()})),
+            "air": {"aqi": w.air_state().0, "band": w.air_state().1},
             "rainy": w.is_rainy(), "season": w.season(), "weekday": WEEKDAYS[w.weekday()], "weekend": w.is_weekend(),
             "mayor": w.civic.mayor.map(|m| w.agents.get(&m).map(|a| a.name.clone()).unwrap_or_default()),
             "treasury": w.civic.treasury,
@@ -363,6 +372,7 @@ async fn agent_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
             "dreams": w.dreams(id).iter().map(|(d, ok)| json!({"dream": d, "achieved": ok})).collect::<Vec<_>>(),
             "talents": w.best_talents(id, 11), "temperament": w.temperament(id), "satisfaction": w.job_satisfaction(id),
             "crisis": w.in_crisis(id), "cycle": w.cycle_phase(id), "pregnancy_weeks": if a.pregnancy_known { w.pregnancy_weeks(id) } else { None },
+            "jealousy": a.jealousy.iter().map(|(k, (v, why))| json!({"of": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
             "grudges": a.grudges.iter().map(|(k, (v, why))| json!({"against": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
             "owns": w.owned_by(id).iter().map(|p| w.places.get(*p as usize).map(|x| x.name.clone())).collect::<Vec<_>>(),
             "savings": w.savings_of(id), "debt": w.debt_of(id), "locked": w.child_trust_of(id),
@@ -426,11 +436,18 @@ async fn conversations(State(app): State<App>, Query(q): Query<EventsQ>) -> R {
     }
 }
 
+/// The 3D city in the browser. Read from disk when the server runs from the
+/// project folder, so the page can be edited without a rebuild.
+async fn city_page() -> axum::response::Html<String> {
+    axum::response::Html(std::fs::read_to_string("web/city.html").unwrap_or_else(|_| include_str!("../web/city.html").to_string()))
+}
+
 async fn places(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
-    let v: Vec<Value> = w
+    let mut v: Vec<Value> = w
         .places
         .iter()
+        .filter(|p| !w.civic.ventures.merged_places.contains(&p.id))
         .map(|p| {
             let here: Vec<Value> = w
                 .agents
@@ -447,10 +464,24 @@ async fn places(State(app): State<App>) -> R {
             let (badge, trend, money) = w.place_badge(p.id);
             let mood = if here.is_empty() { None } else { Some(here.iter().filter_map(|h| h["mood"].as_f64()).sum::<f64>() / here.len() as f64) };
             json!({"id": p.id, "name": p.name, "kind": p.kind, "role": w.place_role(p.id), "here": here, "residents": residents, "graves": graves, "business": business,
-                   "badge": badge, "trend": trend, "money": money, "mood": mood, "site": w.site_json(p.id)})
+                   "badge": badge, "trend": trend, "money": money, "mood": mood, "site": w.site_json(p.id),
+                   "airport": w.airport_at(p.id).map(|(r, t)| json!({"runways": r, "terminals": t}))})
         })
         .collect();
-    Json(json!({"ok": true, "places": v}))
+    // The quarter each place stands in: worked out here, once, for every map that draws the town.
+    let quarters = w.quarter_map();
+    for p in v.iter_mut() {
+        let id = p["id"].as_u64().unwrap_or(0) as u32;
+        p["quarter"] = json!(quarters.get(&id).copied().unwrap_or(7));
+        p["power"] = json!(!w.blacked_out(id, &quarters));
+        p["water"] = json!(!w.dried_up(id, &quarters));
+        p["rubbish"] = json!(w.rubbish_days(id, &quarters));
+        p["land_price"] = json!(w.land_price_at(quarters.get(&id).copied().unwrap_or(7)));
+        p["fire"] = w.burning(id).map(|f| json!({"contained": f.contained, "severity": f.severity})).unwrap_or(Value::Null);
+    }
+    let river = w.river_state().map(|(p, word)| json!({"pollution": p, "state": word, "ice": w.ice_state()}));
+    let (aqi, band) = w.air_state();
+    Json(json!({"ok": true, "places": v, "quarters": crate::quarters::NAMES, "river": river, "air": {"aqi": aqi, "band": band}}))
 }
 
 fn project_json(w: &World, p: &Project) -> Value {
@@ -793,6 +824,22 @@ async fn set_growth_plan(State(app): State<App>, Json(b): Json<PlanBody>) -> R {
     Json(json!({"ok": true, "result": t}))
 }
 
+async fn airport_buyout(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.airport_buyout() {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => Json(json!({"ok": false, "error": e})),
+    }
+}
+
+async fn airport_bonds(State(app): State<App>) -> R {
+    let mut w = app.world.lock().unwrap();
+    match w.issue_airport_bonds() {
+        Ok(t) => Json(json!({"ok": true, "result": t})),
+        Err(e) => Json(json!({"ok": false, "error": e})),
+    }
+}
+
 async fn ventures(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
     Json(w.ventures_json())
@@ -859,6 +906,10 @@ async fn mill(State(app): State<App>) -> R {
 async fn transit(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
     let mut v = w.transit_json();
+    let r = w.rail_json();
+    v["rail"] = r["rail"].clone();
+    v["signals"] = r["signals"].clone();
+    v["mountains"] = w.mountains_json();
     v["ok"] = json!(true);
     Json(v)
 }
@@ -873,6 +924,32 @@ async fn gdp(State(app): State<App>) -> R {
 async fn market(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
     let mut v = w.market_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn mountains(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.mountains_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn land_prices(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.land_prices_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn utilities(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.utilities_json();
+    let more = w.services_json();
+    v["ice"] = w.ice_state();
+    for k in ["waste", "fire", "air"] {
+        v[k] = more[k].clone();
+    }
     v["ok"] = json!(true);
     Json(v)
 }

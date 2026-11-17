@@ -62,7 +62,7 @@ const RUNNING: f64 = 4.0;
 
 /// Whether a venture's description is about cars ("car", "cars", "car's"),
 /// not carpets, carts or care homes.
-fn about_cars(what: &str) -> bool {
+pub(super) fn about_cars(what: &str) -> bool {
     what.split(|ch: char| !ch.is_alphanumeric()).any(|w| matches!(w, "car" | "cars" | "automobile" | "automobiles" | "motorcar"))
 }
 

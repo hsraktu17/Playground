@@ -20,7 +20,10 @@ impl World {
         if n >= want || !self.agents.get(&owner).map(|a| a.alive()).unwrap_or(false) {
             return;
         }
-        if v.hire_policy.is_empty() || now - v.policy_at > REVIEW_YEARS {
+        // Tech companies recruit from wherever the talent is: one that was
+        // keeping its jobs local rethinks it straight away.
+        let tech = v.kind == super::ventures::VentureKind::Tech;
+        if v.hire_policy.is_empty() || now - v.policy_at > REVIEW_YEARS || (tech && v.hire_policy == "local") {
             self.decide_hire_policy(i, want);
         }
         // Doors open a month with nobody at all on staff: even an owner who
@@ -66,8 +69,11 @@ impl World {
         // Open-minded, results-driven owners with jobs going begging look
         // outside; anxious or tight-pocketed ones keep it local and wait.
         let score = 0.35 * t.openness as f64 + 0.6 * short + 0.2 * t.conscientiousness as f64 - 0.3 * t.neuroticism as f64 + rf(-0.15, 0.15) as f64;
-        let afford = wealth > RELOCATION * open as f64 * 3.0;
-        let policy = if afford && score > 0.55 { "outside" } else { "local" };
+        let tech = v.kind == super::ventures::VentureKind::Tech;
+        // Tech companies are always open to outside hires, as long as the
+        // owner can pay for at least a couple of moves.
+        let afford = if tech { wealth > RELOCATION * 2.0 } else { wealth > RELOCATION * open as f64 * 3.0 };
+        let policy = if afford && (tech || score > 0.55) { "outside" } else { "local" };
         let first = v.hire_policy.is_empty();
         let changed = v.hire_policy != policy;
         let vm = &mut self.civic.ventures.list[i];
@@ -78,7 +84,9 @@ impl World {
         }
         let on = self.name(v.owner);
         let jobs = if open == 1 { "1 job".to_string() } else { format!("{open} jobs") };
-        let text = if policy == "outside" {
+        let text = if policy == "outside" && tech {
+            format!("{on}, who runs {}, is recruiting from outside Eden: {jobs} unfilled, and a tech company hires talent wherever it is. They'll pay each newcomer's move (${RELOCATION:.0}).", v.name)
+        } else if policy == "outside" {
             format!("{on}, who runs {}, decided to recruit from outside Eden: {jobs} unfilled and nobody in town free. They'll pay each newcomer's move (${RELOCATION:.0}).", v.name)
         } else if !afford {
             format!("{on}, who runs {}, will hire only from Eden for now — {jobs} unfilled, but bringing people in from outside costs more than they want to spend.", v.name)

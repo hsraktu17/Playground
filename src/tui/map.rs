@@ -11,25 +11,36 @@ use super::portrait::face;
 use super::*;
 use ratatui::buffer::Buffer;
 
-pub(super) const DISTRICTS: [(&str, Color); 11] = [
-    ("OLD TOWN · FOUNDERS' SQUARE", Color::Rgb(255, 215, 120)),
-    ("MARKET STREET", Color::Rgb(255, 160, 110)),
-    ("UNIVERSITY QUARTER", Color::Rgb(140, 200, 255)),
-    ("RESIDENTIAL", Color::Rgb(170, 200, 140)),
-    ("GARDENS", Color::Rgb(140, 220, 140)),
-    ("CIVIC QUARTER", Color::Rgb(200, 190, 230)),
-    ("AIRPORT FIELDS · NEW EDGE OF TOWN", Color::Rgb(160, 220, 230)),
-    ("NORTH WORKS", Color::Rgb(220, 150, 120)),
-    ("RIVERSIDE WORKS", Color::Rgb(150, 190, 220)),
+mod city3d;
+pub(super) use city3d::Cam;
+
+pub(super) const DISTRICTS: [(&str, Color); 19] = [
+    ("PEST · FOUNDERS' SQUARE", Color::Rgb(255, 215, 120)),
+    ("PEST TENEMENTS", Color::Rgb(255, 160, 110)),
+    ("BUDA · UNIVERSITY QUARTER", Color::Rgb(140, 200, 255)),
+    ("BUDA VILLAS", Color::Rgb(170, 200, 140)),
+    ("CITY PARK", Color::Rgb(140, 220, 140)),
+    ("PEST · CIVIC QUARTER", Color::Rgb(200, 190, 230)),
+    ("AIRPORT FIELDS · EDGE OF TOWN", Color::Rgb(160, 220, 230)),
+    ("ÓBUDA WORKS", Color::Rgb(220, 150, 120)),
+    ("PEST RIVERSIDE WORKS", Color::Rgb(150, 190, 220)),
     ("CANAL YARDS", Color::Rgb(200, 180, 140)),
-    ("THE RIDGE · PRIVATE ESTATES, PAST THE EDGE OF TOWN", Color::Rgb(230, 200, 140)),
+    ("BUDA HILLS", Color::Rgb(230, 200, 140)),
+    ("CASTLE HILL", Color::Rgb(240, 210, 150)),
+    ("MARGARET ISLAND", Color::Rgb(150, 230, 160)),
+    ("PEST · TECH PARK", Color::Rgb(110, 230, 210)),
+    ("PUBLIC WORKS · OUT OF TOWN", Color::Rgb(240, 200, 90)),
+    ("MARKET HALLS", Color::Rgb(240, 180, 90)),
+    ("CSEPEL WORKS", Color::Rgb(250, 220, 110)),
+    ("PRINTERS' ROW", Color::Rgb(190, 160, 220)),
+    ("BUSINESS PARK · BY THE M0", Color::Rgb(170, 200, 160)),
 ];
 /// Cobbled lanes inside each quarter.
-const GROUND: [(u8, u8, u8); 11] = [
+const GROUND: [(u8, u8, u8); 19] = [
     (88, 80, 70),
     (84, 72, 64),
-    (70, 74, 86),
-    (78, 80, 70),
+    (68, 80, 76),
+    (74, 86, 64),
     (40, 86, 46),
     (80, 78, 90),
     (66, 74, 70),
@@ -37,8 +48,20 @@ const GROUND: [(u8, u8, u8); 11] = [
     (64, 70, 78),
     (72, 68, 60),
     (46, 92, 50),
+    (92, 86, 66),
+    (46, 104, 52),
+    (62, 84, 88),
+    (70, 78, 60),
+    (84, 70, 56),
+    (78, 74, 58),
+    (72, 66, 80),
+    (66, 76, 62),
 ];
-const ROAD_NAMES: [&str; 3] = ["Grand Boulevard", "Via Mercato", "Canal Promenade"];
+/// For each band crossing town, west to east: the Buda street, the bridge
+/// over the Danube, and the Pest street.
+const BUDA_ROADS: [&str; 16] = ["Hill Road", "Castle Steps", "Vineyard Lane", "Gellért Rise", "Rose Hill Way", "Óbuda Road", "Quarry Lane", "Fő Street", "Ridge Road", "Sas Hill Lane", "Pasarét Road", "Szilágyi Walk", "Budakeszi Road", "Tabán Steps", "Kelenföld Road", "Mill Brook Way"];
+const BRIDGES: [&str; 16] = ["Margaret Bridge", "Chain Bridge", "Elisabeth Bridge", "Liberty Bridge", "Petőfi Bridge", "Rákóczi Bridge", "Galvani Bridge", "Megyeri Bridge", "Árpád Bridge", "Rail Bridge", "Csepel Bridge", "Harbour Bridge", "Lock Bridge", "Ferry Bridge", "Weir Bridge", "Southern Bridge"];
+const PEST_ROADS: [&str; 16] = ["Grand Boulevard", "Via Mercato", "Canal Promenade", "Rákóczi Road", "Üllői Road", "Soroksári Road", "Dock Street", "Mill Road", "Ferihegy Road", "Kerepesi Road", "Thököly Road", "Hungária Ring", "Market Hall Row", "Csepel Quay", "Gyáli Road", "Airport Road"];
 pub(super) const OVERLAYS: [&str; 4] = ["normal", "crowds", "mood", "money"];
 /// Pastel house fronts, as on an old European street.
 const PASTELS: [(u8, u8, u8); 8] = [(232, 200, 140), (214, 140, 110), (238, 226, 200), (170, 196, 214), (176, 210, 180), (226, 180, 186), (240, 214, 120), (200, 190, 226)];
@@ -54,37 +77,22 @@ const PLAZA: u16 = 7;
 const AIRPORT_W: u16 = 96;
 const AIRPORT_H: u16 = 13;
 
-/// Which quarter a place belongs to. Companies are spread over the three
-/// works quarters by `nth` (their order among companies).
-pub(super) fn district_of(role: &str) -> usize {
-    match role {
-        "town_hall" | "court" | "exchange" | "bank" | "chapel" | "metro" => 0,
-        "shop" | "cafe" | "pub" | "restaurant" => 0, // shops and cafés line the square
-        "school" | "university" | "lab" | "tech_lab" => 2,
-        "home" => 3,
-        "park" | "sports" | "cemetery" => 4,
-        "police" | "jail" | "rehab" | "hospital" | "office" => 5,
-        "depot" | "mill" => 9,
-        // Out on the new land past the canal, with room for runways.
-        "airport" => 6,
-        "tech_works" => 2,
-        "hotel" | "store" => 0,
-        "attraction" => 4,
-        "factory" | "transit" => 8,
-        "venture" => 5,
-        // Out in the open country, well away from town.
-        "estate" => 10,
-        _ => 7,
-    }
+/// An airport complex's height: the terminals, apron and taxiway, then
+/// four rows per runway.
+fn airport_h(p: &Value) -> u16 {
+    let runways = p["airport"]["runways"].as_u64().unwrap_or(1).clamp(1, 6) as u16;
+    9 + 4 * runways
 }
 
 fn is_works(d: usize) -> bool {
-    (7..=9).contains(&d)
+    (7..=9).contains(&d) || (15..=18).contains(&d)
 }
 
 pub(super) fn role_icon(role: &str, kind: &str) -> &'static str {
     match role {
         "town_hall" => "🏛",
+        "palace" => "♛",
+        "cruise" => "⚓",
         "court" => "⚖",
         "police" => "🚓",
         "jail" => "🔒",
@@ -94,6 +102,11 @@ pub(super) fn role_icon(role: &str, kind: &str) -> &'static str {
         "university" => "🎓",
         "tech_lab" => "⚙",
         "depot" => "🚌",
+        "power" => "⚡",
+        "water" => "💧",
+        "sewer" => "♻",
+        "waste" => "🗑",
+        "fire" => "🚒",
         "metro" => "🚇",
         "airport" => "✈",
         "construction" => "🚧",
@@ -101,6 +114,8 @@ pub(super) fn role_icon(role: &str, kind: &str) -> &'static str {
         "hotel" => "🏨",
         "attraction" => "🎡",
         "factory" => "🏭",
+        "carworks" => "🚗",
+        "showroom" => "🚘",
         "store" => "🛍",
         "transit" => "🚉",
         "venture" => "★",
@@ -114,6 +129,8 @@ pub(super) fn role_icon(role: &str, kind: &str) -> &'static str {
 fn role_tag(role: &str) -> &'static str {
     match role {
         "town_hall" => "TOWN HALL",
+        "palace" => "ROYAL PALACE",
+        "cruise" => "RIVER CRUISE",
         "court" => "COURT",
         "police" => "POLICE",
         "jail" => "JAIL",
@@ -141,6 +158,8 @@ fn role_tag(role: &str) -> &'static str {
         "hotel" => "HOTEL",
         "attraction" => "ATTRACTION",
         "factory" => "FACTORY",
+        "carworks" => "CAR WORKS",
+        "showroom" => "SHOWROOM",
         "store" => "STORE",
         "transit" => "TRANSIT",
         "venture" => "VENTURE",
@@ -155,6 +174,8 @@ fn role_tag(role: &str) -> &'static str {
 fn palette(role: &str) -> ((u8, u8, u8), (u8, u8, u8)) {
     match role {
         "town_hall" => ((214, 202, 170), (150, 60, 50)),
+        "palace" => ((226, 212, 180), (86, 150, 120)),
+        "cruise" => ((235, 240, 245), (40, 110, 190)),
         "court" => ((196, 188, 210), (95, 80, 140)),
         "police" => ((70, 100, 180), (30, 50, 110)),
         "jail" => ((118, 118, 124), (64, 64, 70)),
@@ -179,6 +200,8 @@ fn palette(role: &str) -> ((u8, u8, u8), (u8, u8, u8)) {
         "hotel" => ((240, 220, 190), (150, 40, 60)),
         "attraction" => ((120, 200, 230), (230, 90, 140)),
         "factory" => ((150, 110, 90), (80, 60, 50)),
+        "carworks" => ((170, 70, 60), (90, 40, 35)),
+        "showroom" => ((90, 150, 210), (40, 70, 110)),
         "store" => ((240, 200, 210), (170, 60, 110)),
         "transit" => ((200, 200, 160), (90, 90, 60)),
         "venture" => ((210, 200, 240), (110, 80, 170)),
@@ -186,6 +209,17 @@ fn palette(role: &str) -> ((u8, u8, u8), (u8, u8, u8)) {
         "mill" => ((156, 116, 76), (92, 62, 40)),
         "company" => ((136, 142, 152), (82, 88, 100)),
         _ => ((180, 180, 190), (100, 100, 110)),
+    }
+}
+
+/// How tall a building stands, for the pseudo-3D look: 0 flat (parks,
+/// runways), 1 an ordinary building, 2 a landmark that rises above the
+/// roofline and throws a longer shadow.
+fn storeys(role: &str) -> u16 {
+    match role {
+        "park" | "sports" | "cemetery" | "airport" | "construction" => 0,
+        "palace" | "town_hall" | "exchange" | "bank" | "chapel" | "university" | "hospital" | "court" | "hotel" | "tech_works" => 2,
+        _ => 1,
     }
 }
 
@@ -273,6 +307,15 @@ impl Painter<'_> {
             }
         }
     }
+    /// Darkens a cell's background (shadows, side walls).
+    fn dim(&mut self, x: u16, y: u16, k: f32) {
+        if let Some(c) = self.cell(x, y) {
+            if let Color::Rgb(r, g, b) = c.bg {
+                let (r, g, b) = shade((r, g, b), k);
+                c.set_bg(Color::Rgb(r, g, b));
+            }
+        }
+    }
     fn centered(&mut self, r: Rect, y: u16, s: &str, fg: Color, bg: Color, bold: bool) {
         let s: String = s.chars().take(r.width as usize).collect();
         let x = r.x + (r.width.saturating_sub(s.chars().count() as u16)) / 2;
@@ -323,9 +366,9 @@ impl App {
         // Along the lane to the quarter's pavement, then to the road.
         let edge = |r: Rect| lay.districts.iter().find(|(_, d)| r.x >= d.x && r.x < d.x + d.width && r.y >= d.y && r.y < d.y + d.height).map(|(_, d)| d.x as i32).unwrap_or(r.x as i32 - 1);
         let (e1, e2) = (edge(a), edge(b));
-        let py = match lay.roads.iter().min_by_key(|ry| (**ry as i32 - ay).abs()) {
-            Some(ry) if (*ry as i32) >= ay => *ry as i32 - 1,
-            Some(ry) => (*ry + BAND) as i32,
+        let py = match lay.roads.iter().min_by_key(|r| (r.y as i32 - ay).abs()) {
+            Some(r) if (r.y as i32) >= ay => r.y as i32 - 1,
+            Some(r) => (r.y + r.h) as i32,
             None => ay,
         };
         Some(vec![(ax, ay), (e1, ay), (e1, py), (e2, py), (e2, by), (bx, by)])
@@ -391,128 +434,222 @@ pub(super) struct MapTile {
     pub compact: bool,
 }
 
+/// A road band running right across town: a Buda street, a bridge over
+/// the river, a Pest street.
+#[derive(Clone, Copy)]
+pub(super) struct Road {
+    pub y: u16,
+    pub h: u16,
+    pub n: usize,
+}
+
+/// A side road between two quarters (or, `avenue`, the tree-lined avenue).
+#[derive(Clone, Copy)]
+pub(super) struct VRoad {
+    pub x: u16,
+    pub y0: u16,
+    pub y1: u16,
+    pub w: u16,
+    pub avenue: bool,
+}
+
+/// A stretch of the river: rows y0..y1 are water from x0 to x1 (a bridge
+/// deck where `bridge`).
+#[derive(Clone, Copy)]
+pub(super) struct Water {
+    pub y0: u16,
+    pub y1: u16,
+    pub x0: u16,
+    pub x1: u16,
+    pub bridge: bool,
+}
+
 pub(super) struct MapLayout {
     pub tiles: Vec<MapTile>,
     pub districts: Vec<(usize, Rect)>,
-    pub roads: Vec<u16>,
-    pub vroads: Vec<(u16, u16, u16)>, // x, y0, y1
+    pub roads: Vec<Road>,
+    pub vroads: Vec<VRoad>,
     pub plaza: Option<Rect>,
     pub height: u16,
+    pub river: Vec<Water>,
+    /// The Grand Ring round the square: its north arm, east arm and south arm.
+    pub ring: Option<Rect>,
+    pub castle: Option<Rect>,
 }
 
-impl App {
-    pub(super) fn map_layout(&self, w: u16) -> MapLayout {
-        let mut groups: [Vec<&Value>; 11] = Default::default();
-        let mut nth = 0usize;
-        for p in &self.places {
-            let role = p["role"].as_str().unwrap_or("");
-            // A building site stands where the finished building will go.
-            let mut d = if role == "construction" { district_of(p["site"]["site_for"].as_str().unwrap_or("")) } else { district_of(role) };
-            if d == 7 {
-                d = [7, 8, 9][nth % 3];
-                nth += 1;
-            }
-            groups[d].push(p);
+impl MapLayout {
+    /// The river's banks on map row `y`: (Buda quay, Pest quay).
+    fn river_at(&self, y: u16) -> Option<(u16, u16)> {
+        self.river.iter().find(|s| y >= s.y0 && y < s.y1).map(|s| (s.x0, s.x1))
+    }
+}
+
+/// The Grand Ring's width, round the square.
+const RING: u16 = 3;
+/// The avenue's width (trees, three lanes, trees).
+const AVW: u16 = 5;
+/// The royal palace on Castle Hill.
+const PAL_H: u16 = 6;
+/// The university is a campus, not a house: a block this deep and up to
+/// this wide at the head of its quarter.
+const UNI_H: u16 = 2 * TH + 1;
+const UNI_W: u16 = 3 * TW;
+const UNI_MIN: u16 = 2 * TW;
+
+/// Lays quarters out along one bank.
+struct Packer<'a> {
+    blocks: &'a [(usize, Vec<&'a Value>)],
+    per_row: u16,
+    square_h: u16,
+}
+
+impl Packer<'_> {
+    fn size(d: usize) -> (u16, u16) {
+        if is_works(d) { (CW, CH) } else { (TW, TH) }
+    }
+    fn d(&self, b: usize) -> usize {
+        self.blocks[b].0
+    }
+    fn n(&self, b: usize) -> u16 {
+        self.blocks[b].1.len() as u16
+    }
+    fn airports(&self, b: usize) -> Vec<&Value> {
+        if self.d(b) != 6 {
+            return vec![];
         }
-        // Civic buildings first so they get the rows facing the square.
-        groups[0].sort_by_key(|p| !matches!(p["role"].as_str().unwrap_or(""), "town_hall" | "metro" | "chapel" | "court" | "bank" | "exchange"));
-        let sides: u16 = if groups[0].len() > 6 { 2 } else { 1 };
-        let per_row: u16 = (groups[0].len() as u16).div_ceil(2 * sides).max(1);
-        let square_h: u16 = 4 + 2 * sides * (TH + 1) - 2 + PLAZA;
-        // North to south: learning and the north works; the old town around
-        // its square, with the civic quarter east; homes,
-        // gardens and the riverside works; the canal yards; and out past
-        // them, on the new edge of town, the airport fields.
-        let rows: [&[usize]; 6] = [&[2, 7], &[0, 5], &[3, 4, 8], &[9], &[6], &[10]];
-        let mut out = MapLayout { tiles: vec![], districts: vec![], roads: vec![], vroads: vec![], plaza: None, height: 0 };
-        let size = |d: usize| if is_works(d) { (CW, CH) } else { (TW, TH) };
-        let min_w = |d: usize| {
-            let (cw, _) = size(d);
-            let n = groups[d].len() as u16;
-            if d == 0 { per_row * cw + 2 } else { cw + 2 + if n > 1 { 2 } else { 0 } }
-        };
-        // Split rows that do not fit the width into several.
+        self.blocks[b].1.iter().filter(|p| p["role"] == "airport").copied().collect()
+    }
+    /// The road before quarter `b` when it is not the first in its row:
+    /// City Park sits at the end of the avenue.
+    fn gap(&self, b: usize) -> u16 {
+        if self.d(b) == 4 { AVW } else { VROAD }
+    }
+    /// The university, when this is its quarter: it gets a campus.
+    fn campus(&self, b: usize) -> Option<&Value> {
+        if self.d(b) != 2 {
+            return None;
+        }
+        self.blocks[b].1.iter().find(|p| p["role"] == "university").copied()
+    }
+    fn min_w(&self, b: usize) -> u16 {
+        let d = self.d(b);
+        if d == 0 {
+            self.per_row * TW + 2 + RING
+        } else if self.campus(b).is_some() {
+            UNI_MIN + 2
+        } else {
+            Self::size(d).0 + 2
+        }
+    }
+    fn width_of(&self, b: usize, c: u16) -> u16 {
+        if self.d(b) == 0 { self.min_w(b) } else { (c * Self::size(self.d(b)).0 + 2).max(self.min_w(b)) }
+    }
+    fn height_of(&self, b: usize, c: u16) -> u16 {
+        let (d, n) = (self.d(b), self.n(b));
+        let ch = Self::size(d).1;
+        let ap = self.airports(b);
+        if d == 0 {
+            self.square_h
+        } else if !ap.is_empty() {
+            3 + ap.iter().map(|p| airport_h(p) + 1).sum::<u16>() + (n - ap.len() as u16) * (ch + 1)
+        } else if d == 11 {
+            3 + PAL_H + 1 + n.div_ceil(c.max(1)) * (ch + 1)
+        } else if self.campus(b).is_some() {
+            3 + UNI_H + 1 + (n - 1).div_ceil(c.max(1)) * (ch + 1)
+        } else {
+            3 + n.div_ceil(c.max(1)) * (ch + 1)
+        }
+    }
+
+    /// Lays the quarters `ds` out from (x0, y0), `bw` wide, in rows stacked
+    /// down the bank. Returns the height used and where the last row's
+    /// quarters and side roads start (so they can be stretched).
+    fn pack(&self, out: &mut MapLayout, ds: &[usize], x0: u16, bw: u16, y0: u16) -> (u16, usize, usize) {
         let mut chunks: Vec<Vec<usize>> = vec![];
-        for row in rows.iter() {
-            let mut cur: Vec<usize> = vec![];
-            let mut used = 0u16;
-            for d in row.iter().copied().filter(|d| !groups[*d].is_empty()) {
-                let need = min_w(d) + if cur.is_empty() { 0 } else { VROAD };
-                if !cur.is_empty() && used + need > w {
-                    chunks.push(std::mem::take(&mut cur));
-                    used = 0;
-                }
-                used += min_w(d) + if cur.is_empty() { 0 } else { VROAD };
-                cur.push(d);
+        let mut cur: Vec<usize> = vec![];
+        let mut used = 0u16;
+        for b in ds.iter().copied().filter(|b| self.n(*b) > 0) {
+            let need = self.min_w(b) + if cur.is_empty() { 0 } else { self.gap(b) };
+            if !cur.is_empty() && used + need > bw {
+                chunks.push(std::mem::take(&mut cur));
+                used = 0;
             }
-            if !cur.is_empty() {
-                chunks.push(cur);
-            }
+            used += self.min_w(b) + if cur.is_empty() { 0 } else { self.gap(b) };
+            cur.push(b);
         }
-        let mut y = 0u16;
-        let nrows = chunks.len();
-        for (ri, ds) in chunks.iter().enumerate() {
+        if !cur.is_empty() {
+            chunks.push(cur);
+        }
+        let mut y = y0;
+        let (mut last_d, mut last_v) = (out.districts.len(), out.vroads.len());
+        for ds in &chunks {
+            last_d = out.districts.len();
+            last_v = out.vroads.len();
+            let gaps: u16 = ds.iter().skip(1).map(|b| self.gap(*b)).sum();
             // Give columns, one at a time, to whichever quarter is tallest,
             // so the quarters in a row come out about the same height.
-            let gaps = VROAD * (ds.len() as u16 - 1);
-            let mut cols: Vec<u16> = ds.iter().map(|d| if *d == 0 { per_row } else { 1 }).collect();
-            let width_of = |d: usize, c: u16| c * size(d).0 + 2;
-            let height_of = |d: usize, c: u16| {
-                let n = groups[d].len() as u16;
-                if d == 0 { square_h } else if d == 6 && groups[6].iter().any(|p| p["role"] == "airport") { 3 + (AIRPORT_H + 1) * n } else { 3 + n.div_ceil(c.max(1)) * (size(d).1 + 1) }
-            };
+            let mut cols: Vec<u16> = ds.iter().map(|b| if self.d(*b) == 0 { self.per_row } else { 1 }).collect();
             loop {
-                let used: u16 = ds.iter().zip(&cols).map(|(d, c)| width_of(*d, *c)).sum::<u16>() + gaps;
+                let used: u16 = ds.iter().zip(&cols).map(|(b, c)| self.width_of(*b, *c)).sum::<u16>() + gaps;
                 let Some(k) = (0..ds.len())
-                    .filter(|k| ds[*k] != 0 && cols[*k] < groups[ds[*k]].len() as u16 && used + size(ds[*k]).0 <= w)
-                    .max_by_key(|k| height_of(ds[*k], cols[*k]))
+                    .filter(|k| self.d(ds[*k]) != 0 && self.airports(ds[*k]).is_empty() && cols[*k] < self.n(ds[*k]) && used + Self::size(self.d(ds[*k])).0 <= bw)
+                    .max_by_key(|k| self.height_of(ds[*k], cols[*k]))
                 else {
                     break;
                 };
                 cols[k] += 1;
             }
-            let used: u16 = ds.iter().zip(&cols).map(|(d, c)| width_of(*d, *c)).sum::<u16>() + gaps;
-            let spare = w.saturating_sub(used);
-            let mut x = 0u16;
+            let used: u16 = ds.iter().zip(&cols).map(|(b, c)| self.width_of(*b, *c)).sum::<u16>() + gaps;
+            let spare = bw.saturating_sub(used);
+            let mut x = x0;
             let mut row_h = 0u16;
-            for (k, d) in ds.iter().enumerate() {
-                let (cw, ch) = size(*d);
-                let dw = if k == ds.len() - 1 { w.saturating_sub(x) } else { width_of(*d, cols[k]) + spare / ds.len() as u16 };
-                let n = groups[*d].len() as u16;
-                let cols = if *d == 0 { (dw.saturating_sub(2) / cw).max(1) } else { cols[k] };
-                let ids: Vec<u64> = groups[*d].iter().map(|p| p["id"].as_u64().unwrap_or(0)).collect();
+            for (k, b) in ds.iter().enumerate() {
+                let d = self.d(*b);
+                let (cw, ch) = Self::size(d);
+                let dw = if k == ds.len() - 1 { (x0 + bw).saturating_sub(x) } else { self.width_of(*b, cols[k]) + spare / ds.len() as u16 };
+                let n = self.n(*b);
+                let cols = if d == 0 { (dw.saturating_sub(2 + RING) / cw).max(1) } else { cols[k] };
+                let ids: Vec<u64> = self.blocks[*b].1.iter().map(|p| p["id"].as_u64().unwrap_or(0)).collect();
+                let ap = self.airports(*b);
                 let dh;
-                if *d == 0 && cols >= per_row {
-                    // The square: civic buildings face each other across it,
-                    // with a second terrace of shops and cafés behind them.
-                    let inner_top = y + 2 + (sides - 1) * (TH + 1);
+                if d == 0 && cols >= self.per_row {
+                    // The square, on the Pest riverbank: civic buildings face
+                    // each other across it (the town hall nearest the river),
+                    // terraces of shops and cafés behind them, and the Grand
+                    // Ring round the outside, both ends meeting the quay.
+                    let sides = (n.div_ceil(self.per_row).div_ceil(2)).max(1);
+                    let top = y + 2 + RING;
+                    let inner_top = top + (sides - 1) * (TH + 1);
                     let plaza_y = inner_top + TH;
                     let inner_bot = plaza_y + PLAZA;
-                    let mut slots = vec![inner_top, inner_bot];
-                    if sides == 2 {
-                        slots.push(y + 2);
-                        slots.push(inner_bot + TH + 1);
+                    let mut slots = vec![];
+                    for s in 0..sides {
+                        slots.push(inner_top - s * (TH + 1));
+                        slots.push(inner_bot + s * (TH + 1));
                     }
-                    let x0 = x + 1 + (dw.saturating_sub(2 + per_row * cw)) / 2;
+                    let area_w = dw.saturating_sub(2 + RING);
+                    let tx0 = x + 1 + area_w.saturating_sub(self.per_row * cw) / 2;
                     for (i, id) in ids.iter().enumerate() {
-                        let (slot, c) = (i as u16 / per_row, i as u16 % per_row);
+                        let (slot, c) = (i as u16 / self.per_row, i as u16 % self.per_row);
                         let Some(ty) = slots.get(slot as usize) else { break };
-                        out.tiles.push(MapTile { id: *id, r: Rect { x: x0 + c * cw, y: *ty, width: cw, height: ch }, compact: false });
+                        out.tiles.push(MapTile { id: *id, r: Rect { x: tx0 + c * cw, y: *ty, width: cw, height: ch }, compact: false });
                     }
-                    out.plaza = Some(Rect { x: x + 1, y: plaza_y, width: dw.saturating_sub(2), height: PLAZA });
-                    dh = square_h;
-                } else if *d == 6 && groups[6].iter().any(|p| p["role"] == "airport") {
+                    out.plaza = Some(Rect { x: x + 1, y: plaza_y, width: area_w, height: PLAZA });
+                    dh = self.square_h;
+                    out.ring = Some(Rect { x, y: y + 2, width: dw.saturating_sub(1), height: dh.saturating_sub(3) });
+                } else if !ap.is_empty() {
                     // The airport fields: each airport is a whole complex
-                    // (terminal, tower, apron, hangar, runway), the full width
+                    // (terminal, tower, apron, hangar, runways), the full width
                     // of the quarter; anything else out here sits below.
                     let mut yy = y + 2;
                     let aw = dw.saturating_sub(2).min(AIRPORT_W).max(TW);
                     let ax = x + 1 + (dw.saturating_sub(2 + aw)) / 2;
-                    let rest: Vec<u64> = groups[6].iter().filter(|p| p["role"] != "airport").map(|p| p["id"].as_u64().unwrap_or(0)).collect();
-                    for p in groups[6].iter().filter(|p| p["role"] == "airport") {
-                        out.tiles.push(MapTile { id: p["id"].as_u64().unwrap_or(0), r: Rect { x: ax, y: yy, width: aw, height: AIRPORT_H }, compact: false });
-                        yy += AIRPORT_H + 1;
+                    for p in &ap {
+                        let h = airport_h(p);
+                        out.tiles.push(MapTile { id: p["id"].as_u64().unwrap_or(0), r: Rect { x: ax, y: yy, width: aw, height: h }, compact: false });
+                        yy += h + 1;
                     }
+                    let rest: Vec<u64> = self.blocks[*b].1.iter().filter(|p| p["role"] != "airport").map(|p| p["id"].as_u64().unwrap_or(0)).collect();
                     let per = (dw.saturating_sub(2) / cw).max(1);
                     for (i, id) in rest.iter().enumerate() {
                         let (c, r) = (i as u16 % per, i as u16 / per);
@@ -521,33 +658,182 @@ impl App {
                     dh = yy - y + 1 + (rest.len() as u16).div_ceil(per) * (ch + 1);
                 } else {
                     // Terraced: neighbours share walls; a lane between rows.
+                    // Castle Hill has the royal palace on top; the villas
+                    // step along the hillside.
+                    // The university quarter is headed by the campus.
+                    let uni = self.campus(*b).map(|p| p["id"].as_u64().unwrap_or(0));
+                    let ids: Vec<u64> = ids.into_iter().filter(|id| Some(*id) != uni).collect();
+                    let n = ids.len() as u16;
+                    let top = if d == 11 {
+                        y + 3 + PAL_H
+                    } else if uni.is_some() {
+                        y + 3 + UNI_H
+                    } else {
+                        y + 2
+                    };
+                    if let Some(id) = uni {
+                        let uw = dw.saturating_sub(2).min(UNI_W);
+                        out.tiles.push(MapTile { id, r: Rect { x: x + 1 + dw.saturating_sub(2 + uw) / 2, y: y + 2, width: uw, height: UNI_H }, compact: false });
+                    }
                     let rws = n.div_ceil(cols);
-                    let used = cols.min(n) * cw;
-                    let x0 = x + 1 + (dw.saturating_sub(2 + used)) / 2;
+                    let used = cols.min(n.max(1)) * cw;
+                    let slack = dw.saturating_sub(2 + used);
+                    let x0t = x + 1 + slack / 2;
                     for (i, id) in ids.iter().enumerate() {
                         let (c, r) = (i as u16 % cols, i as u16 / cols);
-                        out.tiles.push(MapTile { id: *id, r: Rect { x: x0 + c * cw, y: y + 2 + r * (ch + 1), width: cw, height: ch }, compact: is_works(*d) });
+                        let step = if d == 3 && slack >= 4 && r % 2 == 1 { 2 } else { 0 };
+                        out.tiles.push(MapTile { id: *id, r: Rect { x: x0t + c * cw + step, y: top + r * (ch + 1), width: cw, height: ch }, compact: is_works(d) });
                     }
-                    dh = 3 + rws * (ch + 1);
+                    if d == 11 {
+                        out.castle = Some(Rect { x: x + 1, y: y + 2, width: dw.saturating_sub(2), height: PAL_H });
+                    }
+                    dh = top - y + 1 + rws * (ch + 1);
                 }
-                out.districts.push((*d, Rect { x, y, width: dw, height: dh }));
+                out.districts.push((d, Rect { x, y, width: dw, height: dh }));
                 row_h = row_h.max(dh);
                 x += dw;
                 if k < ds.len() - 1 {
-                    out.vroads.push((x, y, 0));
-                    x += VROAD;
+                    let g = self.gap(ds[k + 1]);
+                    out.vroads.push(VRoad { x, y0: y, y1: 0, w: g, avenue: g == AVW });
+                    x += g;
                 }
             }
-            for v in out.vroads.iter_mut().filter(|v| v.1 == y) {
-                v.2 = y + row_h;
+            for v in out.vroads[last_v..].iter_mut() {
+                v.y1 = y + row_h;
             }
-            for d in out.districts.iter_mut().filter(|d| d.1.y == y) {
+            for d in out.districts[last_d..].iter_mut() {
                 d.1.height = row_h;
             }
             y += row_h;
-            if ri + 1 < nrows {
-                out.roads.push(y);
+        }
+        (y - y0, last_d, last_v)
+    }
+}
+
+impl App {
+    pub(super) fn map_layout(&self, w: u16) -> MapLayout {
+        let mut groups: Vec<Vec<&Value>> = vec![vec![]; DISTRICTS.len()];
+        // The server says which quarter each place stands in (the same answer
+        // the web city gets); an older server leaves it to us.
+        let own = crate::quarters::assign(self.places.iter().map(|p| (p["role"].as_str().unwrap_or(""), p["site"]["site_for"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""))));
+        for (p, mine) in self.places.iter().zip(own) {
+            let d = p["quarter"].as_u64().map(|q| q as usize).filter(|q| *q < DISTRICTS.len()).unwrap_or(mine);
+            groups[d].push(p);
+        }
+        // The town hall nearest the river, then the other civic buildings
+        // facing the square, then shops and cafés behind.
+        // The palace heads Castle Hill, right under its drawing.
+        groups[11].sort_by_key(|p| p["role"] != "palace");
+        groups[0].sort_by_key(|p| match p["role"].as_str().unwrap_or("") {
+            "town_hall" => 0,
+            "exchange" | "bank" | "metro" | "court" => 1,
+            _ => 2,
+        });
+
+        // West to east: Buda, the Danube, Pest. Pest is sized to hold the
+        // square (with as many terraces as it takes to fit), Buda gets the rest.
+        // Too narrow for two banks: everything on the Pest side of a
+        // thin river.
+        let narrow = w < 64;
+        // The 3D city gives the Danube its real breadth.
+        let rw = if narrow { 3 } else { (w / 16).clamp(6, if self.cam.on { 16 } else { 10 }) };
+        let n0 = groups[0].len() as u16;
+        let buda_min = if narrow { 0 } else { TW + 4 };
+        let pest_max = w.saturating_sub(rw + buda_min);
+        let sq_w = |s: u16| n0.div_ceil(2 * s).max(1) * TW + 2 + RING;
+        let mut sides: u16 = if n0 > 6 { 2 } else { 1 };
+        while sq_w(sides) > pest_max && sides < 8 {
+            sides += 1;
+        }
+        let per_row = n0.div_ceil(2 * sides).max(1);
+        let pest_w = if narrow { pest_max } else { sq_w(sides).max(w * 55 / 100).min(pest_max) };
+        let buda_w = w.saturating_sub(rw + pest_w);
+        let square_h = 4 + 2 * sides * (TH + 1) - 2 + PLAZA + 2 * RING;
+
+        // Companies stand in the works quarter of their trade: Óbuda (wheels
+        // and metal) across from the Pest works (medicine), then Csepel (light
+        // and power) across from the market halls and Printers' Row.
+        let mut blocks: Vec<(usize, Vec<&Value>)> = groups.into_iter().enumerate().collect();
+
+        // North to south. Each row: Buda quarters, an island, Pest quarters.
+        let mut rows: Vec<(Vec<usize>, Option<usize>, Vec<usize>)> = vec![(vec![10, 2], Some(12), vec![5, 1]), (vec![3, 11], None, vec![0])];
+        rows.push((vec![7], None, vec![8, 13, 4]));
+        rows.push((vec![16], None, vec![15, 17]));
+        // Beyond the last houses: the airport fields, and the public works out of town.
+        rows.push((vec![9], None, vec![6, 18, 14]));
+        if narrow {
+            for r in rows.iter_mut() {
+                let b = std::mem::take(&mut r.0);
+                r.2.splice(0..0, b);
+            }
+        }
+
+        let mut pk = Packer { blocks: &blocks, per_row, square_h };
+        // Margaret Island: the river widens round it. If there is no room,
+        // its parks go to City Park instead.
+        let chan = 3u16;
+        let isl_w = TW + 2;
+        let rwi = isl_w + 2 * chan;
+        let mut island_bx = None;
+        if pk.n(12) > 0 {
+            let bmin = rows[0].0.iter().filter(|b| pk.n(**b) > 0).map(|b| pk.min_w(*b)).max().unwrap_or(10);
+            let pmin = rows[0].2.iter().filter(|b| pk.n(**b) > 0).map(|b| pk.min_w(*b)).max().unwrap_or(10);
+            let bx = buda_w.min(w.saturating_sub(rwi + pmin));
+            if !narrow && bx >= bmin {
+                island_bx = Some(bx);
+            }
+        }
+        if island_bx.is_none() {
+            let isl = std::mem::take(&mut blocks[12].1);
+            blocks[4].1.extend(isl);
+            pk = Packer { blocks: &blocks, per_row, square_h };
+        }
+
+        let mut out = MapLayout { tiles: vec![], districts: vec![], roads: vec![], vroads: vec![], plaza: None, height: 0, river: vec![], ring: None, castle: None };
+        let rows: Vec<_> = rows.into_iter().filter(|(b, i, p)| b.iter().chain(i.iter()).chain(p.iter()).any(|k| pk.n(*k) > 0)).collect();
+        let mut y = 0u16;
+        for (ri, (bd, isl, pd)) in rows.iter().enumerate() {
+            let island = isl.filter(|b| pk.n(*b) > 0).and(island_bx);
+            let (bx, rwr) = match island {
+                Some(bx) => (bx, rwi),
+                None => (buda_w, rw),
+            };
+            let px0 = bx + rwr;
+            let mut stretch: Vec<(u16, usize, usize, usize, usize)> = vec![];
+            let mut bank = |out: &mut MapLayout, ds: &[usize], x0: u16, bw: u16| {
+                let (h, ld, lv) = pk.pack(out, ds, x0, bw, y);
+                stretch.push((h, ld, out.districts.len(), lv, out.vroads.len()));
+                h
+            };
+            let hb = bank(&mut out, bd, 0, bx);
+            let hi = if island.is_some() { bank(&mut out, &[12], bx + chan, isl_w) } else { 0 };
+            let hp = bank(&mut out, pd, px0, w.saturating_sub(px0));
+            let row_h = hb.max(hi).max(hp).max(6);
+            // Quarters at the bottom of a shorter bank reach down to the road.
+            for (h, d0, d1, v0, v1) in stretch {
+                if h == 0 || h == row_h {
+                    continue;
+                }
+                for d in out.districts[d0..d1].iter_mut() {
+                    d.1.height = y + row_h - d.1.y;
+                }
+                for v in out.vroads[v0..v1].iter_mut() {
+                    v.y1 = y + row_h;
+                }
+            }
+            out.river.push(Water { y0: y, y1: y + row_h, x0: bx, x1: px0, bridge: false });
+            y += row_h;
+            if ri + 1 < rows.len() {
+                out.roads.push(Road { y, h: BAND, n: ri });
                 y += BAND;
+            }
+        }
+        // Each road crosses the river on a bridge as wide as the water either side.
+        for r in out.roads.clone() {
+            let up = out.river.iter().find(|s| s.y1 == r.y).copied();
+            let dn = out.river.iter().find(|s| s.y0 == r.y + r.h).copied();
+            if let (Some(a), Some(b)) = (up, dn) {
+                out.river.push(Water { y0: r.y, y1: r.y + r.h, x0: a.x0.min(b.x0), x1: a.x1.max(b.x1), bridge: true });
             }
         }
         out.height = y;
@@ -559,12 +845,20 @@ impl App {
             f.render_widget(Paragraph::new("Waiting for the town…").dark_gray(), area);
             return;
         }
+        if self.cam.on {
+            return self.draw_map3d(f, area);
+        }
         let side_w = if area.width >= 130 { 44 } else { 0 };
         let parts = Layout::horizontal([Constraint::Min(40), Constraint::Length(side_w)]).split(area);
         let (area, side) = (parts[0], parts[1]);
         let lay = self.map_layout(area.width);
         if let Some(t) = lay.tiles.iter().find(|t| t.id == self.sel_place) {
             let top = t.r.y.saturating_sub(2);
+            if self.map_tiles.is_empty() && t.r.y + t.r.height / 2 >= self.map_scroll + area.height {
+                // First look at the map: bring the selection up a quarter of
+                // the way down, with its surroundings round it.
+                self.map_scroll = t.r.y.saturating_sub(area.height / 4);
+            }
             if top < self.map_scroll {
                 self.map_scroll = top;
             }
@@ -584,7 +878,7 @@ impl App {
         let metro = tr["metro"]["stage"].as_str() == Some("open");
         let tick = self.started.elapsed().as_millis() as u64 / 350;
         let year = self.status["year"].as_f64().unwrap_or(0.0);
-        let hour = (year * 365.0 * 24.0) % 24.0;
+        let hour = if std::env::var("EDEN_SNAP_DAY").is_ok() { 12.0 } else { (year * 365.0 * 24.0) % 24.0 };
         let night = !(6.5..20.0).contains(&hour);
         let dusk = (18.5..20.0).contains(&hour) || (6.5..7.5).contains(&hour);
         let weekend = self.status["weekend"].as_bool() == Some(true);
@@ -600,11 +894,68 @@ impl App {
         let mut p = Painter { buf, clip: area, scroll: sc };
         let asphalt = nt((42, 42, 48));
         let pavement = nt((92, 92, 98));
-        // Base: grass everywhere (edges), then roads, then blocks.
+        // Base: flat grass in Pest; the Buda hills to the west, with
+        // contours and woods.
         p.fill(Rect { x: 0, y: sc, width: area.width, height: area.height }, ' ', Color::Reset, nt((30, 66, 38)));
+        let hill = (34, 74, 40);
+        for yy in sc..sc + area.height {
+            let Some((bx, _)) = lay.river_at(yy) else { continue };
+            for xx in 0..bx.min(area.width) {
+                let h = hsh(xx as u64 * 3 + 1, yy as u64);
+                let (ch, fg) = if h % 11 == 0 { ('⌒', shade(hill, 1.5)) } else if h % 17 == 0 { ('♣', (24, 58, 30)) } else { (' ', hill) };
+                p.put(xx, yy, &ch.to_string(), nt(fg), nt(hill), false);
+            }
+        }
+        // The Danube, flowing south between stone quays.
+        let water = (36, 84, 150);
+        for s in lay.river.iter().filter(|s| !s.bridge) {
+            p.fill(Rect { x: s.x0, y: s.y0, width: s.x1 - s.x0, height: s.y1 - s.y0 }, ' ', Color::Reset, nt(water));
+            for yy in s.y0..s.y1 {
+                for xx in s.x0..s.x1 {
+                    let h = hsh(xx as u64, (yy as u64).wrapping_sub(tick / 3));
+                    if h % 5 == 0 {
+                        p.glyph(xx, yy, if h % 2 == 0 { '≈' } else { '∼' }, nt((120, 170, 230)));
+                    }
+                }
+                p.put(s.x0, yy, "▐", nt((150, 144, 130)), nt(hill), false);
+                // The river runs below its banks: the west quay wall shades the water.
+                p.dim(s.x0 + 1, yy, 0.6);
+                p.put(s.x1 - 1, yy, "▌", nt((150, 144, 130)), nt((30, 66, 38)), false);
+            }
+            // Its name, across the water where it is wide, else down it.
+            let (len, mid) = (s.x1 - s.x0, s.x0 + (s.x1 - s.x0) / 2);
+            let mut yy = s.y0 + 4;
+            while yy + 8 < s.y1 {
+                if len >= 10 {
+                    p.put(mid - 4, yy, " DANUBE ", nt((200, 225, 255)), nt(shade(water, 0.8)), true);
+                    yy += 22;
+                } else {
+                    for (k, ch) in "DANUBE".chars().enumerate() {
+                        p.put(mid, yy + k as u16, &ch.to_string(), nt((200, 225, 255)), nt(water), true);
+                    }
+                    yy += 26;
+                }
+            }
+        }
 
         // Quarters: stone pavement with lamp posts, cobbled lanes, a sign.
         for (d, r) in &lay.districts {
+            let buda = lay.river_at(r.y).map(|(bx, _)| r.x < bx).unwrap_or(false);
+            if *d == 12 {
+                // Margaret Island: sandy shores tapering to points, lawns.
+                for yy in r.y..r.y + r.height {
+                    let from_end = (yy - r.y).min(r.y + r.height - 1 - yy);
+                    let inset = match from_end { 0 => 4, 1 => 2, 2 => 1, _ => 0 };
+                    for xx in r.x + inset..(r.x + r.width).saturating_sub(inset) {
+                        let shore = from_end == 0 || xx == r.x + inset || xx + 1 == r.x + r.width - inset;
+                        let h = hsh(xx as u64 * 5, yy as u64);
+                        let (ch, fg) = if shore { ('░', (230, 214, 160)) } else if h % 7 == 0 { ('♣', (30, 96, 40)) } else if h % 13 == 0 { ('"', (90, 160, 90)) } else { (' ', (0, 0, 0)) };
+                        p.put(xx, yy, &ch.to_string(), nt(fg), nt(if shore { (190, 172, 120) } else { GROUND[12] }), false);
+                    }
+                }
+                p.centered(*r, r.y + 1, " MARGARET ISLAND ", Color::Rgb(20, 40, 20), nt((150, 230, 160)), true);
+                continue;
+            }
             p.fill(*r, ' ', Color::Reset, pavement);
             for x in r.x..r.x + r.width {
                 for yy in [r.y, r.y + r.height - 1] {
@@ -622,12 +973,16 @@ impl App {
             let inner = Rect { x: r.x + 1, y: r.y + 1, width: r.width.saturating_sub(2), height: r.height.saturating_sub(2) };
             let g = GROUND[*d];
             p.fill(inner, ' ', Color::Reset, nt(g));
-            // Cobbles (grass in the gardens).
+            // Cobbles (grass in the gardens; winding lanes up the Buda hills).
             for yy in inner.y..inner.y + inner.height {
                 for xx in inner.x..inner.x + inner.width {
                     if *d == 4 || *d == 10 {
                         if hsh(xx as u64, yy as u64) % 9 == 0 {
                             p.glyph(xx, yy, '"', nt(shade(g, 1.5)));
+                        }
+                    } else if buda {
+                        if (xx + yy * 3) % 7 < 2 {
+                            p.glyph(xx, yy, '∼', nt(shade(g, 1.4)));
                         }
                     } else if (xx + (yy % 2) * 2) % 4 == 0 {
                         p.glyph(xx, yy, '◦', nt(shade(g, 1.35)));
@@ -642,7 +997,6 @@ impl App {
             p.put(inner.x + 1, inner.y, &label, Color::Rgb(20, 20, 24), nt(cc), true);
             p.put(inner.x + 1 + label.chars().count() as u16, inner.y, &format!(" {people} people · {} places ", ids.len()), nt((230, 230, 230)), nt(shade(g, 0.6)), false);
         }
-
         // Founders' Square: stone, a fountain, plane trees, benches.
         if let Some(pz) = lay.plaza {
             let stone = (156, 142, 118);
@@ -679,75 +1033,324 @@ impl App {
             p.centered(pz, pz.y + pz.height - 1, sign, Color::Rgb(60, 50, 40), nt(stone), true);
         }
 
-        // Roads.
+        // Roads: each band winds over the Buda hills, crosses the Danube on
+        // a bridge, and runs straight through flat Pest.
         let mut bus_marks: Vec<(u16, u16)> = vec![];
         let lane_cols = [(230, 80, 70), (90, 150, 240), (240, 220, 90), (235, 235, 235), (110, 210, 120), (200, 120, 220)];
-        for (i, ry) in lay.roads.iter().enumerate() {
-            let band = Rect { x: 0, y: *ry, width: area.width, height: BAND };
-            p.fill(band, ' ', Color::Reset, asphalt);
-            let w = area.width as u64;
-            // Centre line.
-            for x in 0..area.width {
+        let stone = (196, 188, 170);
+        for (i, road) in lay.roads.iter().enumerate() {
+            let ry = road.y;
+            let (bx0, bx1) = lay.river_at(ry + 1).unwrap_or((0, 0));
+            p.fill(Rect { x: bx0, y: ry, width: area.width.saturating_sub(bx0), height: BAND }, ' ', Color::Reset, asphalt);
+            // Buda: a road that winds up and down the hillside.
+            for x in 0..bx0.min(area.width) {
+                let up = (x / 8) % 2 == 1;
+                for lane in 0..BAND {
+                    let off = if up { lane == BAND - 1 } else { lane == 0 };
+                    if off {
+                        let h = hsh(x as u64, ry as u64 + lane as u64);
+                        p.put(x, ry + lane, if h % 6 == 0 { "♣" } else { " " }, nt((24, 58, 30)), nt(hill), false);
+                    } else {
+                        p.put(x, ry + lane, if lane == 1 && built && x % 4 == 1 { "╌" } else { " " }, nt((200, 180, 90)), asphalt, false);
+                    }
+                }
+                // Smooth the bends.
+                if x % 8 == 7 && x + 1 < bx0 {
+                    if up {
+                        p.put(x, ry + BAND - 1, "◥", asphalt, nt(hill), false);
+                    } else {
+                        p.put(x, ry, "◢", asphalt, nt(hill), false);
+                    }
+                } else if x % 8 == 0 && x > 0 {
+                    if up {
+                        p.put(x, ry + BAND - 1, "◤", asphalt, nt(hill), false);
+                    } else {
+                        p.put(x, ry, "◣", asphalt, nt(hill), false);
+                    }
+                }
+            }
+            // Centre line, Pest side and over the bridge.
+            for x in bx0..area.width {
                 if built && (x / 2) % 2 == 0 {
                     p.glyph(x, ry + 1, '─', nt((220, 190, 70)));
                 } else if !built && x % 3 == 0 {
                     p.glyph(x, ry + 1, '┄', nt((140, 110, 80)));
                 }
             }
+            // The bridge: railings over the water, piers, towers at the ends.
+            // Each railing only over its own stretch of water, clear of the island.
+            let isle = lay.districts.iter().find(|(d, _)| *d == 12).map(|(_, r)| *r);
+            for (yy, top) in [(ry.saturating_sub(1), true), (ry + BAND, false)] {
+                let Some((x0, x1)) = lay.river_at(yy) else { continue };
+                for x in x0 + 1..x1.saturating_sub(1) {
+                    if isle.is_some_and(|r| x >= r.x && x < r.x + r.width && yy >= r.y && yy < r.y + r.height) {
+                        continue;
+                    }
+                    let pier = (x - bx0) % 4 == 2;
+                    p.glyph(x, yy, match (top, pier) { (true, true) => '╥', (true, false) => '▁', (false, true) => '╨', _ => '▔' }, nt(stone));
+                }
+                if x1 > x0 + 3 {
+                    for x in [x0 + 1, x1 - 2] {
+                        if top {
+                            p.put(x, yy, "▲", nt((230, 220, 190)), nt(water), true);
+                        } else {
+                            p.put(x, yy, "█", nt(stone), nt(water), false);
+                        }
+                    }
+                }
+            }
+            // The deck's shadow on the water below.
+            if let Some((x0, x1)) = lay.river_at(ry + BAND + 1) {
+                for x in x0 + 2..x1.saturating_sub(1) {
+                    p.dim(x, ry + BAND + 1, 0.65);
+                }
+            }
             // Real traffic only: Eden's actual buses, and the people who
-            // actually cycle (most of them on the road at rush hour).
+            // actually cycle (most of them on the road at rush hour), on the
+            // bridges and the Pest side.
+            let w = area.width.saturating_sub(bx0).max(6) as u64;
             let nroads = lay.roads.len().max(1);
             let running = tr["bus"]["running"].as_bool() != Some(false);
             for k in (0..if running { buses } else { 0 }).filter(|k| k % nroads == i) {
                 let lane = if k % 2 == 0 { 0u16 } else { 2 };
                 let off = hsh(k as u64, 99) % w;
                 let pos = if lane == 0 { (off + tick / 2) % w } else { (off + w * 8 - (tick / 2) % w) % w };
-                bus_marks.push(((pos % w.saturating_sub(5).max(1)) as u16, ry + lane));
+                bus_marks.push((bx0 + (pos % w.saturating_sub(5).max(1)) as u16, ry + lane));
             }
             let share = if night { 0.03 } else if rush > 1.5 { 0.5 } else { 0.12 };
             let bikes = (cyclists as f64 * share).round() as usize;
             for k in (0..bikes).filter(|k| k % nroads == i) {
                 let lane = if k % 4 < 2 { 0u16 } else { 2 };
                 let off = hsh(k as u64, 7 + i as u64) % w;
-                let pos = if lane == 0 { (off + tick) % w } else { (off + w * 8 - tick % w) % w };
+                let pos = bx0 as u64 + if lane == 0 { (off + tick) % w } else { (off + w * 8 - tick % w) % w };
                 if let Some(c) = p.cell(pos as u16, ry + lane) {
                     if c.symbol() == " " {
                         c.set_char('⊶').set_fg(rgbc(lane_cols[k % 6]));
                     }
                 }
             }
-            // Street sign.
-            let name = ROAD_NAMES.get(i).copied().unwrap_or("Road");
-            let sign = format!(" {name} ");
-            p.put(3, ry + 1, &sign, Color::White, Color::Rgb(30, 110, 60), true);
+            // Street signs: the Buda street, the bridge, the Pest street.
+            let bridge = format!(" ═ {} ═ ", BRIDGES.get(road.n).copied().unwrap_or("Footbridge"));
+            let bl = bridge.chars().count() as u16;
+            let bxs = (bx0 + (bx1 - bx0) / 2).saturating_sub(bl / 2);
+            let buda = format!(" {} ", BUDA_ROADS.get(road.n).copied().unwrap_or("Hill Road"));
+            if 2 + buda.chars().count() as u16 + 1 < bxs {
+                p.put(2, ry + 1, &buda, Color::White, Color::Rgb(70, 110, 50), true);
+            }
+            p.put(bxs, ry + 1, &bridge, Color::White, Color::Rgb(30, 60, 120), true);
+            let pest = format!(" {} ", PEST_ROADS.get(road.n).copied().unwrap_or("Side Street"));
+            // Clear of the crossings, so the metro "M" stays in view.
+            let crossings: Vec<(u16, u16)> = lay.vroads.iter().filter(|v| v.y1 == ry || v.y0 == ry + road.h).map(|v| (v.x, v.x + v.w)).collect();
+            let mut px = (bxs + bl + 2).max(bx1 + 2);
+            let pl = pest.chars().count() as u16;
+            while let Some((_, e)) = crossings.iter().find(|(a, e)| *a < px + pl && px < *e) {
+                px = e + 1;
+            }
+            p.put(px, ry + 1, &pest, Color::White, Color::Rgb(30, 110, 60), true);
+            let after = px + pest.chars().count() as u16 + 1;
             if built {
                 let info = format!(" {:.0}% busy{} ", cong * 100.0, if rush > 1.5 { " · rush hour" } else { "" });
-                p.put(area.width.saturating_sub(info.chars().count() as u16 + 3), ry + 1, &info, Color::Rgb(20, 20, 20), Color::Rgb(200, 200, 200), false);
+                let ix = area.width.saturating_sub(info.chars().count() as u16 + 3);
+                let ie = ix + info.chars().count() as u16;
+                let crossing = crossings.iter().any(|(a, e)| *a < ie && ix < *e);
+                if ix > after && !crossing {
+                    p.put(ix, ry + 1, &info, Color::Rgb(20, 20, 20), Color::Rgb(200, 200, 200), false);
+                }
             } else {
-                p.put(4 + sign.chars().count() as u16, ry + 1, " dirt track ", Color::Rgb(20, 20, 20), Color::Rgb(160, 130, 90), false);
+                p.put(after, ry + 1, " dirt track ", Color::Rgb(20, 20, 20), Color::Rgb(160, 130, 90), false);
             }
         }
-        for (x, y0, y1) in &lay.vroads {
-            let r = Rect { x: *x, y: *y0, width: VROAD, height: y1 - y0 };
+        for v in &lay.vroads {
+            let r = Rect { x: v.x, y: v.y0, width: v.w, height: v.y1 - v.y0 };
             p.fill(r, ' ', Color::Reset, asphalt);
-            for yy in *y0..*y1 {
-                if built && yy % 2 == 0 {
-                    p.glyph(x + 1, yy, '╎', nt((220, 190, 70)));
+            for yy in v.y0..v.y1 {
+                if v.avenue {
+                    // Andrássy-style: a straight, tree-lined avenue out to City Park.
+                    for x in [v.x, v.x + v.w - 1] {
+                        p.put(x, yy, if yy % 2 == 0 { "♣" } else { " " }, nt((40, 130, 50)), nt((52, 96, 50)), true);
+                    }
                 }
-                let h = hsh(*x as u64, (yy as u64 + tick) / 2);
+                let mid = v.x + v.w / 2;
+                if built && yy % 2 == 0 {
+                    p.glyph(mid, yy, '╎', nt((220, 190, 70)));
+                }
+                let h = hsh(v.x as u64, (yy as u64 + tick) / 2);
                 if !night && cyclists > 0 && h % 37 == 0 {
-                    p.glyph(*x + if h % 2 == 0 { 0 } else { 2 }, yy, '⊶', rgbc(lane_cols[(h % 6) as usize]));
+                    p.glyph(if h % 2 == 0 { mid - 1 } else { mid + 1 }, yy, '⊶', rgbc(lane_cols[(h % 6) as usize]));
                 }
             }
             // Zebra crossings where the side road meets the main roads.
-            for ry in &lay.roads {
-                if *ry == *y1 || ry + BAND == *y0 {
-                    for dx in 0..VROAD {
-                        for lane in 0..BAND {
-                            p.put(x + dx, ry + lane, if lane == 1 && metro { "M" } else { "▒" }, if lane == 1 && metro { Color::White } else { nt((210, 210, 210)) }, if lane == 1 && metro { Color::Rgb(40, 80, 200) } else { asphalt }, metro && lane == 1);
+            for road in &lay.roads {
+                if road.y == v.y1 || road.y + road.h == v.y0 {
+                    for dx in 0..v.w {
+                        for lane in 0..road.h {
+                            let m = lane == 1 && metro;
+                            p.put(v.x + dx, road.y + lane, if m { "M" } else { "▒" }, if m { Color::White } else { nt((210, 210, 210)) }, if m { Color::Rgb(40, 80, 200) } else { asphalt }, m);
                         }
                     }
                 }
+            }
+        }
+        // The avenue's signs: where it leaves the centre, and Heroes' Square
+        // at its far end by City Park.
+        for v in lay.vroads.iter().filter(|v| v.avenue) {
+            let mid = v.x + v.w / 2;
+            if let Some(r) = lay.roads.iter().find(|r| r.y + r.h == v.y0) {
+                let s = " ▼ ANDRÁSSY AVENUE ▼ ";
+                p.put(mid.saturating_sub(s.chars().count() as u16 / 2), r.y + 2, s, Color::White, Color::Rgb(40, 110, 50), true);
+            }
+            let s = " ✦ HEROES' SQUARE ✦ ";
+            let sx = mid.saturating_sub(s.chars().count() as u16 / 2);
+            if let Some(r) = lay.roads.iter().find(|r| r.y == v.y1) {
+                p.put(sx, r.y, s, Color::Rgb(40, 30, 10), Color::Rgb(230, 200, 120), true);
+            } else {
+                p.put(sx, v.y1.saturating_sub(1), s, Color::Rgb(40, 30, 10), Color::Rgb(230, 200, 120), true);
+            }
+        }
+        // The Grand Ring round the square, its trams (yellow, of course)
+        // running from quay to quay.
+        if let Some(rr) = lay.ring {
+            let (top, bot, east) = (rr.y, rr.y + rr.height - RING, rr.x + rr.width - RING);
+            for a in [Rect { x: rr.x, y: top, width: rr.width, height: RING }, Rect { x: rr.x, y: bot, width: rr.width, height: RING }, Rect { x: east, y: top, width: RING, height: rr.height }] {
+                p.fill(a, ' ', Color::Reset, asphalt);
+            }
+            let (ty, by, ex) = (top + 1, bot + 1, east + 1);
+            let rail = nt((150, 150, 158));
+            for x in rr.x..ex {
+                p.glyph(x, ty, '═', rail);
+                p.glyph(x, by, '═', rail);
+            }
+            for yy in ty + 1..by {
+                p.glyph(ex, yy, '║', rail);
+            }
+            p.glyph(ex, ty, '╗', rail);
+            p.glyph(ex, by, '╝', rail);
+            let corner = |p: &mut Painter, x: u16, y: u16, s: &str| p.put(x, y, s, asphalt, pavement, false);
+            corner(&mut p, rr.x + rr.width - 1, top, "◣");
+            corner(&mut p, rr.x + rr.width - 1, rr.y + rr.height - 1, "◤");
+            let pts = vec![(rr.x as i32, ty as i32), (ex as i32, ty as i32), (ex as i32, by as i32), (rr.x as i32, by as i32)];
+            let len = poly_len(&pts);
+            for k in 0..2 {
+                let d0 = ((tick as f32 * 0.7) + k as f32 * len / 2.0) % len;
+                for j in 0..4 {
+                    let (x, y) = polyline_at(&pts, (d0 + j as f32).min(len));
+                    p.put(x as u16, y as u16, "█", Color::Rgb(250, 205, 30), asphalt, false);
+                }
+            }
+            let s = " GRAND RING · NAGYKÖRÚT ";
+            for y in [ty, by] {
+                p.put(rr.x + 6, y, s, Color::Rgb(30, 30, 30), Color::Rgb(250, 205, 30), true);
+            }
+        }
+        // The royal palace on Castle Hill, with its green dome and the white
+        // turrets of the bastion below.
+        if let Some(c) = lay.castle {
+            let w = c.width;
+            let mid = c.x + w / 2;
+            let wall = nt((222, 208, 176));
+            let dome = nt((86, 150, 120));
+            let g = nt(GROUND[11]);
+            p.put(mid.saturating_sub(1), c.y, "▁▲▁", dome, g, true);
+            p.put(mid.saturating_sub(3), c.y + 1, "▄█████▄", dome, g, false);
+            for dx in 1..w.saturating_sub(1) {
+                p.glyph(c.x + dx, c.y + 2, if dx == 1 || dx == w - 2 { '▲' } else { '▄' }, if dx == 1 || dx == w - 2 { dome } else { wall });
+            }
+            p.glyph(mid, c.y + 1, '█', dome);
+            let body = Rect { x: c.x + 1, y: c.y + 3, width: w.saturating_sub(2), height: 1 };
+            p.fill(body, ' ', Color::Reset, wall);
+            for dx in (1..body.width).step_by(2) {
+                p.glyph(body.x + dx, body.y, '∩', nt((120, 100, 70)));
+            }
+            p.centered(body, body.y, " ROYAL PALACE ", Color::Rgb(60, 40, 20), wall, true);
+            for dx in 0..w {
+                p.glyph(c.x + dx, c.y + 4, if dx % 4 == 1 { '♜' } else { '▀' }, nt((240, 238, 230)));
+            }
+            for dx in 0..w {
+                let slope = if dx < w / 2 { '◢' } else { '◣' };
+                p.glyph(c.x + dx, c.y + 5, if dx % 3 == 0 { slope } else { '▀' }, nt((70, 120, 60)));
+            }
+        }
+
+        // Transit lines, underground under the buildings: solid where open,
+        // dashed while being dug, a faint dotted plan where only planned.
+        let lines: Vec<Value> = tr["lines"].as_array().cloned().unwrap_or_default();
+        let offs: [i32; 6] = [0, 1, -1, 2, -2, 3];
+        let mut stops: Vec<(u16, u16, (u8, u8, u8), String, String, bool)> = vec![];
+        for (li, line) in lines.iter().enumerate() {
+            let stage = line["stage"].as_str().unwrap_or("planned");
+            let col = line_rgb(line["color"].as_str().unwrap_or(""));
+            let col = if stage == "planned" { shade(col, 0.6) } else { col };
+            let o = if line["kind"] == "tram" || line["kind"] == "ferry" { 0 } else { offs[li % offs.len()] };
+            let pts: Vec<(String, (u16, u16))> = line_points(&lay, &places, line).into_iter().map(|(n, (x, y))| (n, ((x as i32 + o).max(0) as u16, (y as i32 + o).max(0) as u16))).collect();
+            let (hz, vt) = match (stage, line["kind"].as_str()) {
+                ("open", Some("suburban")) => ('┅', '┇'),
+                ("open", Some("ferry")) => ('≀', '≀'),
+                ("open", _) => ('━', '┃'),
+                ("building", _) => ('╍', '╏'),
+                _ => ('┈', '┊'),
+            };
+            let c = nt(col);
+            for w2 in pts.windows(2) {
+                let ((x0, y0), (x1, y1)) = (w2[0].1, w2[1].1);
+                for x in x0.min(x1)..=x0.max(x1) {
+                    p.glyph(x, y0, hz, c);
+                }
+                for y in y0.min(y1)..=y0.max(y1) {
+                    p.glyph(x1, y, vt, c);
+                }
+                if x0 != x1 && y0 != y1 {
+                    let corner = match (x1 > x0, y1 > y0) {
+                        (true, true) => '┓',
+                        (true, false) => '┛',
+                        (false, true) => '┏',
+                        (false, false) => '┗',
+                    };
+                    p.glyph(x1, y0, if stage == "planned" { '·' } else { corner }, c);
+                }
+            }
+            let id = line["id"].as_str().unwrap_or("").to_string();
+            // The ferry boat itself shuttles up and down the river.
+            if line["kind"] == "ferry" && stage == "open" && pts.len() >= 2 {
+                let (ya, yb) = (pts[0].1 .1, pts[pts.len() - 1].1 .1);
+                let span = (yb - ya).max(1) as u64;
+                let k = (tick / 3) % (2 * span);
+                let by = ya + if k < span { k } else { 2 * span - k } as u16;
+                let bx = pts[0].1 .0;
+                p.put(bx.saturating_sub(1), by, if k < span { "◖▼◗" } else { "◖▲◗" }, nt((250, 250, 250)), nt((30, 120, 150)), true);
+            }
+            for (n, (x, y)) in pts {
+                stops.push((x, y, col, n, id.clone(), stage != "planned"));
+            }
+        }
+
+        // Pseudo-3D: the sun stands in the north-west, so every building
+        // throws a shadow to the south-east (longer for landmarks), the
+        // castle hill's palace too.
+        let shadow_k = if night { 0.8 } else { 0.62 };
+        let mut shaded: std::collections::HashSet<(u16, u16)> = std::collections::HashSet::new();
+        let mut casts: Vec<(Rect, u16)> = lay.tiles.iter().filter_map(|t| {
+            let role = places.iter().find(|x| x["id"].as_u64() == Some(t.id)).and_then(|x| x["role"].as_str()).unwrap_or("");
+            let h = storeys(role);
+            (h > 0).then_some((t.r, h))
+        }).collect();
+        if let Some(c) = lay.castle {
+            casts.push((Rect { x: c.x, y: c.y, width: c.width, height: 5 }, 2));
+        }
+        for (r, h) in casts {
+            for dy in 0..h {
+                for x in r.x + 1 + dy..r.x + r.width + 1 + dy {
+                    shaded.insert((x, r.y + r.height + dy));
+                }
+            }
+            for dx in 0..h {
+                for y in r.y + 1 + dx..r.y + r.height + dx {
+                    shaded.insert((r.x + r.width + dx, y));
+                }
+            }
+        }
+        for (x, y) in shaded {
+            if x < area.width {
+                p.dim(x, y, shadow_k);
             }
         }
 
@@ -809,7 +1412,11 @@ impl App {
                 }
             } else {
                 match role {
-                    "airport" if r.height >= AIRPORT_H => paint_airport(&mut p, r, name, &badge, n, tick, night, is_sel, &nt),
+                    "airport" if r.height >= AIRPORT_H => {
+                        let runways = pl["airport"]["runways"].as_u64().unwrap_or(1).clamp(1, 6) as u16;
+                        let terminals = pl["airport"]["terminals"].as_u64().unwrap_or(1).clamp(1, 8) as u16;
+                        paint_airport(&mut p, r, name, &badge, n, tick, night, is_sel, &nt, runways, terminals)
+                    }
                     "park" | "sports" | "cemetery" => {
                         let base = match role {
                             "park" => (52, 128, 62),
@@ -862,7 +1469,7 @@ impl App {
                             "metro" => 6,
                             "construction" => 7,
                             "chapel" => 4,
-                            "bank" | "exchange" | "estate" => 3,
+                            "bank" | "exchange" | "estate" | "palace" => 3,
                             "court" | "university" | "police" | "hospital" | "jail" | "rehab" | "lab" | "tech_lab" | "tech_works" | "airport" => 2,
                             "school" => 1,
                             _ => (hsh(t.id, 3) % 3) as u8, // gable, stepped, or slate mansard
@@ -978,6 +1585,36 @@ impl App {
                     p.put(r.x + r.width, r.y + 2, "◀", hi, gbg, true);
                 }
             }
+            // The shaded east wall, and landmarks rising above the roofline.
+            let h3 = storeys(role);
+            if h3 > 0 && ov == "normal" {
+                for yy in r.y + 1..r.y + r.height {
+                    p.dim(r.x + r.width - 1, yy, 0.72);
+                }
+                for dx in 0..r.width {
+                    p.dim(r.x + dx, r.y + r.height - 1, 0.9);
+                }
+            }
+            if h3 == 2 && !t.compact && r.y > 0 {
+                let mid = r.x + r.width / 2;
+                let top: &[(i32, char)] = match role {
+                    "palace" => &[(-1, '▁'), (0, '▲'), (1, '▁')],
+                    "town_hall" => &[(-1, '▗'), (0, '█'), (1, '▖')],
+                    "chapel" => &[(0, '✝')],
+                    "exchange" | "bank" => &[(-2, '▗'), (-1, '▄'), (0, '▄'), (1, '▄'), (2, '▖')],
+                    "university" => &[(-1, '▗'), (0, '▲'), (1, '▖')],
+                    "hospital" => &[(0, '+')],
+                    _ => &[(-1, '▄'), (0, '▄')],
+                };
+                let rc = if is_sel { hi } else { nt(roof) };
+                for (dx, ch) in top {
+                    let x = (mid as i32 + dx) as u16;
+                    let free = p.cell(x, r.y - 1).map(|c| matches!(c.symbol(), " " | "◦" | "∼" | "\"" | "·" | "▫" | "¡")).unwrap_or(false);
+                    if free {
+                        p.glyph(x, r.y - 1, *ch, rc);
+                    }
+                }
+            }
             if r.y >= sc && r.y + r.height <= sc + area.height {
                 self.tile_rects.push((Rect { x: area.x + r.x, y: area.y + r.y - sc, width: r.width, height: r.height }, t.id));
             }
@@ -985,6 +1622,63 @@ impl App {
 
         for (x, y) in &bus_marks {
             p.put(*x, *y, "▐BUS▌", Color::Rgb(20, 20, 20), Color::Rgb(240, 200, 50), true);
+        }
+        // Stations over everything (a station is a door in the street), and
+        // the line legend pinned to the corner of the view.
+        let in_tile = |x: u16, y: u16| lay.tiles.iter().any(|t| x >= t.r.x && x < t.r.x + t.r.width && y >= t.r.y && y < t.r.y + t.r.height);
+        let mut labelled: Vec<(u16, u16, u16)> = vec![];
+        let mut named: Vec<&str> = vec![];
+        for (x, y, col, n, _, live) in &stops {
+            let bg = Color::Rgb(col.0, col.1, col.2);
+            p.put(*x, *y, if *live { "◉" } else { "○" }, if *live { Color::White } else { bg }, if *live { bg } else { Color::Rgb(30, 30, 36) }, true);
+            if !*live || named.contains(&n.as_str()) {
+                continue;
+            }
+            let label = format!(" {n} ");
+            let lw = label.chars().count() as u16;
+            let fits = |x0: u16| (x0..x0 + lw).all(|xx| xx < area.width && !in_tile(xx, *y)) && !labelled.iter().any(|(lx, ly, lw2)| ly == y && x0 < lx + lw2 && *lx < x0 + lw);
+            let lx = if fits(x + 1) { Some(x + 1) } else if *x > lw && fits(x - lw) { Some(x - lw) } else { None };
+            if let Some(lx) = lx {
+                p.put(lx, *y, &label, Color::White, Color::Rgb(28, 30, 40), false);
+                labelled.push((lx, *y, lw));
+                named.push(n.as_str());
+            }
+        }
+        if !lines.is_empty() && !self.show_transit {
+            p.put(1, sc + 1, " T transit ", Color::Rgb(250, 250, 250), Color::Rgb(90, 40, 140), true);
+        }
+        if !lines.is_empty() && self.show_transit && area.width >= 60 {
+            let rows: Vec<(String, (u8, u8, u8))> = lines
+                .iter()
+                .map(|l| {
+                    let stage = l["stage"].as_str().unwrap_or("planned");
+                    let what = match stage {
+                        "open" => format!("open · {} riders", l["riders_today"].as_u64().unwrap_or(0)),
+                        "building" => format!("digging {:.0}%", l["built_pct"].as_f64().unwrap_or(0.0) * 100.0),
+                        _ => format!("planned · at {} people", l["needs_population"].as_u64().unwrap_or(0)),
+                    };
+                    let col = line_rgb(l["color"].as_str().unwrap_or(""));
+                    if area.width < 140 {
+                        let short = match stage {
+                            "open" => format!("open {}", l["riders_today"].as_u64().unwrap_or(0)),
+                            "building" => format!("dig {:.0}%", l["built_pct"].as_f64().unwrap_or(0.0) * 100.0),
+                            _ => format!("@{}", l["needs_population"].as_u64().unwrap_or(0)),
+                        };
+                        return (format!(" {:<4}{short}", l["id"].as_str().unwrap_or("")), if stage == "planned" { shade(col, 0.6) } else { col });
+                    }
+                    (format!(" {:<4}{:<22} {what}", l["id"].as_str().unwrap_or(""), l["name"].as_str().unwrap_or("").chars().take(21).collect::<String>()), if stage == "planned" { shade(col, 0.6) } else { col })
+                })
+                .collect();
+            let lw = rows.iter().map(|(s, _)| s.chars().count() as u16).max().unwrap_or(20) + 4;
+            let (lx, ly) = (1u16, sc + 1);
+            let panel = Color::Rgb(22, 24, 32);
+            p.fill(Rect { x: lx, y: ly, width: lw, height: rows.len() as u16 + 1 }, ' ', Color::Reset, panel);
+            p.put(lx, ly, " EDEN TRANSIT ", Color::Rgb(250, 250, 250), Color::Rgb(90, 40, 140), true);
+            for (k, (s, col)) in rows.iter().enumerate() {
+                let yy = ly + 1 + k as u16;
+                p.put(lx + 1, yy, "██", Color::Rgb(col.0, col.1, col.2), panel, false);
+                p.put(lx + 3, yy, s, Color::Rgb(230, 230, 236), panel, false);
+            }
         }
         self.paint_people(&mut p, &lay);
 
@@ -1069,7 +1763,7 @@ impl App {
         let _ = used;
         let foot = vec![
             Line::from(vec![Span::styled(" ⏎ ", Style::new().fg(Color::Black).bg(Color::Yellow).bold()), Span::raw(" walk inside, unseen")]),
-            Line::from(vec![Span::styled(" v ", Style::new().fg(Color::Black).bg(Color::LightCyan).bold()), Span::raw(format!(" overlay: {ov}"))]),
+            Line::from(vec![Span::styled(" v ", Style::new().fg(Color::Black).bg(Color::LightCyan).bold()), Span::raw(format!(" overlay: {ov}  ")), Span::styled(" g ", Style::new().fg(Color::Black).bg(Color::LightCyan).bold()), Span::raw(format!(" {} (g: next view)", self.cam.mode_name()))]),
             Line::from(Span::styled(
                 match ov {
                     "crowds" => "  blue quiet · green some · yellow busy · red packed",
@@ -1119,11 +1813,149 @@ impl App {
 }
 
 
+/// A transit line's colour on the map.
+fn line_rgb(c: &str) -> (u8, u8, u8) {
+    match c {
+        "cyan" => (60, 215, 230),
+        "yellow" => (245, 200, 40),
+        "red" => (225, 55, 55),
+        "blue" => (50, 120, 235),
+        "green" => (60, 175, 85),
+        _ => (200, 200, 200),
+    }
+}
+
+/// Where a station sits on the map. Station names are Budapest squares,
+/// districts or real places; each is pinned to the matching spot in Eden's
+/// layout (the square, the ring, the avenue, a bridge, a quarter). The
+/// tram's stops sit on the Grand Ring itself.
+fn station_at(lay: &MapLayout, places: &[Value], kind: &str, name: &str) -> Option<(u16, u16)> {
+    let centre = |d: usize| lay.districts.iter().find(|(k, _)| *k == d).map(|(_, r)| (r.x + r.width / 2, r.y + r.height / 2));
+    let plaza = lay.plaza.map(|p| (p.x + p.width / 2, p.y + p.height / 2)).or_else(|| centre(0));
+    let ring = lay.ring.map(|r| (r.x, r.x + r.width / 2, r.x + r.width - RING + 1, r.y + 1, r.y + r.height - RING + 1));
+    let ave = lay.vroads.iter().find(|v| v.avenue).map(|v| (v.x + v.w / 2, v.y0, v.y1.saturating_sub(1)));
+    let road = |bridge: &str| lay.roads.iter().find(|r| BRIDGES.get(r.n) == Some(&bridge)).copied();
+    let tram = kind == "tram";
+    let p = match name {
+        "Founders' Square" => plaza,
+        "Castle Hill" => lay.castle.map(|c| (c.x + c.width / 2, c.y + 3)).or_else(|| centre(11)),
+        "Buda Villas" => centre(3),
+        "City Park" => centre(4),
+        "Keleti" => centre(1).or_else(|| centre(5)),
+        "Újpest" => lay.districts.iter().find(|(k, _)| *k == 5).map(|(_, r)| (r.x + r.width / 2, r.y + 2)),
+        "Lehel Market" => lay.districts.iter().find(|(k, _)| *k == 5).map(|(_, r)| (r.x + r.width / 2, r.y + r.height - 2)),
+        "Óbuda" => centre(7),
+        "Kőbánya" => centre(8),
+        "Gellért Hill" => lay.districts.iter().find(|(k, _)| *k == 11).map(|(_, r)| (r.x + r.width / 2, r.y + r.height - 2)),
+        "Andrássy Avenue" => ave.zip(ring).map(|((x, _, _), (_, _, _, _, by))| (x, by)),
+        "Opera" => ave.map(|(x, y0, _)| (x, y0.saturating_sub(2))),
+        "Oktogon" if tram => ring.map(|(_, _, ex, ty, _)| (ex, ty)),
+        "Oktogon" => ave.map(|(x, y0, y1)| (x, (y0 + y1) / 2)),
+        "Heroes' Square" => ave.map(|(x, _, y1)| (x, y1)),
+        "Margaret Bridge" if tram => ring.map(|(x, _, _, ty, _)| (x + 1, ty)),
+        "Petőfi Bridge" if tram => ring.map(|(x, _, _, _, by)| (x + 1, by)),
+        "Jászai Mari Square" => ring.map(|(_, mid, _, ty, _)| (mid, ty)),
+        "Blaha Lujza Square" => ring.map(|(_, _, ex, ty, by)| (ex, (ty + by) / 2)),
+        "Corvin" => ring.map(|(_, _, ex, _, by)| (ex, by)),
+        "Kálvin Square" => plaza.zip(ring).map(|((x, _), (_, _, _, _, by))| (x, by)),
+        "Astoria" => plaza.zip(ring).map(|((_, y), (_, _, ex, _, _))| (ex, y)),
+        "Kossuth Square" => plaza.zip(ring).map(|((_, y), (x, _, _, _, _))| (x, y)),
+        "Batthyány Square" => plaza.and_then(|(_, y)| lay.river_at(y).map(|(x0, _)| (x0.saturating_sub(3), y))),
+        "Fővám Square" => road("Liberty Bridge").and_then(|r| lay.river_at(r.y + 1).map(|(_, x1)| (x1 + 2, r.y + 1))),
+        _ => None,
+    };
+    p.or_else(|| road(name).and_then(|r| lay.river_at(r.y + 1).map(|(x0, x1)| ((x0 + x1) / 2, r.y + 1)))).or_else(|| {
+        let id = places.iter().find(|p| p["name"] == name)?["id"].as_u64()?;
+        let t = lay.tiles.iter().find(|t| t.id == id)?;
+        Some((t.r.x + t.r.width / 2, t.r.y + t.r.height))
+    })
+}
+
+/// The ferry's lane: a column of open water down the whole river, and the
+/// rows it runs between.
+fn ferry_lane(lay: &MapLayout) -> Option<(u16, u16, u16)> {
+    let x = lay.river.iter().map(|w| w.x0).max()? + 2;
+    let y0 = lay.river.iter().map(|w| w.y0).min()? + 1;
+    let y1 = lay.river.iter().map(|w| w.y1).max()?.saturating_sub(2);
+    (y1 > y0).then_some((x, y0, y1))
+}
+
+/// A line's stations on the map; any that can't be pinned sit between
+/// their neighbours.
+fn line_points(lay: &MapLayout, places: &[Value], line: &Value) -> Vec<(String, (u16, u16))> {
+    let kind = line["kind"].as_str().unwrap_or("");
+    let names: Vec<String> = line["stations"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+    if kind == "ferry" {
+        // Piers spaced down the Danube's west channel (clear of the island).
+        let Some((fx, y0, y1)) = ferry_lane(lay) else { return vec![] };
+        // Piers that name a landmark sit beside it; the rest are spread
+        // evenly between their neighbours, ends at the river's ends.
+        let dy = |d: usize| lay.districts.iter().find(|(k, _)| *k == d).map(|(_, r)| r.y + r.height / 2);
+        let n = names.len();
+        let mut ys: Vec<Option<u16>> = names
+            .iter()
+            .enumerate()
+            .map(|(i, nm)| match nm.as_str() {
+                _ if i == 0 => Some(y0),
+                _ if i + 1 == n => Some(y1),
+                "Margaret Island" => dy(12),
+                "Batthyány Square" => lay.plaza.map(|p| p.y + p.height / 2).or_else(|| dy(0)),
+                "Fővám Square" => lay.roads.iter().find(|r| BRIDGES.get(r.n) == Some(&"Liberty Bridge")).map(|r| r.y.saturating_sub(3)),
+                _ => None,
+            })
+            .collect();
+        // Keep the piers in order down the river; drop any pin out of order.
+        let mut last = 0u16;
+        for y in ys.iter_mut() {
+            if let Some(v) = *y {
+                if v < last || v < y0 || v > y1 { *y = None } else { last = v }
+            }
+        }
+        let known: Vec<(usize, u16)> = ys.iter().enumerate().filter_map(|(i, y)| y.map(|y| (i, y))).collect();
+        return names
+            .into_iter()
+            .enumerate()
+            .map(|(i, nm)| {
+                let y = ys[i].unwrap_or_else(|| {
+                    let (a, ya) = *known.iter().rev().find(|(k, _)| *k < i).unwrap_or(&(0, y0));
+                    let (b, yb) = *known.iter().find(|(k, _)| *k > i).unwrap_or(&(n - 1, y1));
+                    ya + (yb.saturating_sub(ya)) * (i - a) as u16 / (b - a).max(1) as u16
+                });
+                (nm, (fx, y))
+            })
+            .collect();
+    }
+    let found: Vec<Option<(u16, u16)>> = names.iter().map(|n| station_at(lay, places, kind, n)).collect();
+    let known: Vec<(usize, (u16, u16))> = found.iter().enumerate().filter_map(|(i, p)| p.map(|p| (i, p))).collect();
+    if known.is_empty() {
+        return vec![];
+    }
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let p = found[i].unwrap_or_else(|| {
+                let before = known.iter().rev().find(|(k, _)| *k < i).copied();
+                let after = known.iter().find(|(k, _)| *k > i).copied();
+                match (before, after) {
+                    (Some((a, pa)), Some((b, pb))) => {
+                        let t = (i - a) as f32 / (b - a) as f32;
+                        ((pa.0 as f32 + (pb.0 as f32 - pa.0 as f32) * t) as u16, (pa.1 as f32 + (pb.1 as f32 - pa.1 as f32) * t) as u16)
+                    }
+                    (Some((_, p)), None) | (None, Some((_, p))) => p,
+                    _ => (0, 0),
+                }
+            });
+            (n, p)
+        })
+        .collect()
+}
+
 /// Eden Airport as a whole complex, top to bottom: the sign and fence; the
 /// terminal with its gates, the control tower, a hangar and the car park;
 /// the apron with planes at the gates; the taxiway; and the runway, with a
 /// plane taking off or landing now and then and lights along its edges.
-fn paint_airport(p: &mut Painter, r: Rect, name: &str, badge: &str, n: usize, tick: u64, night: bool, is_sel: bool, nt: &dyn Fn((u8, u8, u8)) -> Color) {
+fn paint_airport(p: &mut Painter, r: Rect, name: &str, badge: &str, n: usize, tick: u64, night: bool, is_sel: bool, nt: &dyn Fn((u8, u8, u8)) -> Color, runways: u16, terminals: u16) {
     let (x0, y0, w) = (r.x, r.y, r.width);
     let grass = nt((58, 112, 62));
     let apron = nt((128, 130, 136));
@@ -1142,30 +1974,44 @@ fn paint_airport(p: &mut Painter, r: Rect, name: &str, badge: &str, n: usize, ti
     for dx in 0..w {
         p.glyph(x0 + dx, y0, if dx % 2 == 0 { '┼' } else { '─' }, nt((170, 170, 176)));
     }
-    let sign = format!(" ✈ {} · {} {}", name.to_uppercase(), badge, if n > 0 { format!("· ●{n} ") } else { String::new() });
+    let size = if runways > 1 || terminals > 1 { format!("{runways} runways · {terminals} terminals · ") } else { String::new() };
+    let sign = format!(" ✈ {} · {size}{} {}", name.to_uppercase(), badge, if n > 0 { format!("· ●{n} ") } else { String::new() });
     p.centered(r, y0, &sign, Color::White, if is_sel { Color::Rgb(160, 120, 20) } else { Color::Rgb(40, 90, 170) }, true);
 
-    // Rows 1-3: terminal (left half), tower, hangar, car park.
-    let tw = (w * 45 / 100).max(16);
+    // Rows 1-3: the terminals side by side (left part), tower, hangar, car park.
+    let tw_all = if terminals > 1 { (w * 62 / 100).max(16) } else { (w * 45 / 100).max(16) };
     let glass = nt((60, 120, 190));
-    for dx in 0..tw {
-        p.glyph(x0 + 1 + dx, y0 + 1, if dx == 0 { '◢' } else if dx == tw - 1 { '◣' } else { '▀' }, if is_sel { Color::Rgb(255, 225, 90) } else { nt((200, 205, 215)) });
+    let each = (tw_all / terminals.max(1)).max(6);
+    let mut gate_xs: Vec<u16> = vec![];
+    for t in 0..terminals {
+        let tx = x0 + 1 + t * each;
+        let tw = if t + 1 == terminals { tw_all.saturating_sub(each * t) } else { each.saturating_sub(1) };
+        if tw < 4 || tx + tw > x0 + w {
+            break;
+        }
+        for dx in 0..tw {
+            p.glyph(tx + dx, y0 + 1, if dx == 0 { '◢' } else if dx == tw - 1 { '◣' } else { '▀' }, if is_sel { Color::Rgb(255, 225, 90) } else { nt((200, 205, 215)) });
+        }
+        p.fill(Rect { x: tx, y: y0 + 2, width: tw, height: 2 }, ' ', Color::Reset, glass);
+        let label = if terminals > 1 { format!(" T{} ", t + 1) } else { " TERMINAL ".to_string() };
+        p.centered(Rect { x: tx, y: y0 + 2, width: tw, height: 1 }, y0 + 2, &label, Color::White, glass, true);
+        for dx in (1..tw.saturating_sub(1)).step_by(2) {
+            let lit = n > 0 && (hsh(dx as u64 + t as u64 * 13, 41) as usize % 6) < n.min(6);
+            p.glyph(tx + dx, y0 + 3, '▮', if lit { if night { Color::Rgb(255, 215, 100) } else { Color::Rgb(220, 240, 255) } } else { nt((40, 80, 130)) });
+        }
+        // Gates in front of each terminal.
+        let g_here = ((tw.saturating_sub(2)) / 8).clamp(1, 6);
+        for g in 0..g_here {
+            gate_xs.push(tx + 1 + g * 8);
+        }
     }
-    p.fill(Rect { x: x0 + 1, y: y0 + 2, width: tw, height: 2 }, ' ', Color::Reset, glass);
-    p.centered(Rect { x: x0 + 1, y: y0 + 2, width: tw, height: 1 }, y0 + 2, " TERMINAL ", Color::White, glass, true);
-    // Lit windows, more at night when someone's inside.
-    for dx in (1..tw - 1).step_by(2) {
-        let lit = n > 0 && (hsh(dx as u64, 41) as usize % 6) < n.min(6);
-        p.glyph(x0 + 1 + dx, y0 + 3, '▮', if lit { if night { Color::Rgb(255, 215, 100) } else { Color::Rgb(220, 240, 255) } } else { nt((40, 80, 130)) });
-    }
-    // Gates along the front, with jet bridges reaching to the apron.
-    let gates = ((tw - 2) / 8).clamp(1, 6);
-    for g in 0..gates {
-        let gx = x0 + 2 + g * 8;
-        p.put(gx, y0 + 4, &format!("G{}", g + 1), Color::Black, yellow, true);
-        p.glyph(gx + 2, y0 + 4, '╤', nt((150, 150, 156)));
+    for (k, gx) in gate_xs.iter().enumerate() {
+        let lab = format!("G{}", k + 1);
+        p.put(*gx, y0 + 4, &lab, Color::Black, yellow, true);
+        p.glyph(*gx + lab.chars().count() as u16, y0 + 4, '╤', nt((150, 150, 156)));
     }
     // Control tower.
+    let tw = tw_all;
     let cx = x0 + 2 + tw;
     let beacon = if tick % 2 == 0 || !night { Color::Rgb(255, 80, 70) } else { nt((120, 40, 40)) };
     p.put(cx, y0 + 1, "▄█▄", nt((60, 140, 200)), grass, false);
@@ -1207,13 +2053,12 @@ fn paint_airport(p: &mut Painter, r: Rect, name: &str, badge: &str, n: usize, ti
 
     // Rows 5-6: the apron, planes parked at the gates.
     p.fill(Rect { x: x0, y: y0 + 5, width: w, height: 2 }, ' ', Color::Reset, apron);
-    for g in 0..gates {
-        let gx = x0 + 2 + g * 8;
+    for (g, gx) in gate_xs.iter().enumerate() {
         if (g as u64 + tick / 40) % 4 != 0 {
-            p.put(gx, y0 + 5, "═╦═", white, apron, true);
-            p.put(gx + 1, y0 + 6, "✈", white, apron, true);
+            p.put(*gx, y0 + 5, "═╦═", white, apron, true);
+            p.put(*gx + 1, y0 + 6, "✈", white, apron, true);
         } else {
-            p.put(gx, y0 + 6, "▫ ▫", nt((90, 92, 98)), apron, false);
+            p.put(*gx, y0 + 6, "▫ ▫", nt((90, 92, 98)), apron, false);
         }
     }
     // A fuel truck and baggage carts doing the rounds.
@@ -1228,35 +2073,45 @@ fn paint_airport(p: &mut Painter, r: Rect, name: &str, badge: &str, n: usize, ti
     }
     p.put(x0 + 1, y0 + 7, " TAXIWAY A ", Color::Black, yellow, true);
 
-    // Rows 9-11: the runway.
-    let ry = y0 + 9;
-    p.fill(Rect { x: x0, y: ry, width: w, height: 3 }, ' ', Color::Reset, tarmac);
-    for dx in 0..w {
-        p.glyph(x0 + dx, ry, '▔', white);
-        p.glyph(x0 + dx, ry + 2, '▁', white);
-        if (dx / 3) % 2 == 0 && dx > 6 && dx + 6 < w {
-            p.glyph(x0 + dx, ry + 1, '━', white);
+    // The runways, four rows each: lights, edge, centre line, edge.
+    let sides = ["L", "C", "R", "L2", "C2", "R2"];
+    for k in 0..runways {
+        let ry = y0 + 9 + 4 * k;
+        if ry + 2 >= r.y + r.height {
+            break;
         }
-    }
-    p.put(x0 + 1, ry + 1, "║║09", white, tarmac, true);
-    p.put(x0 + w - 5, ry + 1, "27║║", white, tarmac, true);
-    // Runway lights on the grass either side.
-    for dx in (0..w).step_by(4) {
-        let c = if night { if (dx / 4 + (tick as u16)) % 2 == 0 { Color::Rgb(255, 230, 120) } else { Color::Rgb(120, 220, 255) } } else { nt((180, 180, 120)) };
-        p.glyph(x0 + dx, ry - 1, '•', c);
-        p.glyph(x0 + dx, ry + 3, '•', c);
-    }
-    // A plane rolling down the runway, every so often lifting off.
-    let cycle = (w as u64 + 24).max(1);
-    let pos = (tick % (cycle * 2)) as u16;
-    if pos < cycle as u16 {
-        let px = x0 + pos.min(w.saturating_sub(3));
-        let airborne = pos > w * 2 / 3;
-        let py = if airborne { ry - 1 - ((pos - w * 2 / 3) / 6).min(1) } else { ry + 1 };
-        let bg = if airborne { grass } else { tarmac };
-        p.put(px, py, "✈", Color::White, bg, true);
-        if !airborne && px > x0 + 2 {
-            p.put(px - 2, py, "≈≈", nt((150, 150, 160)), tarmac, false);
+        p.fill(Rect { x: x0, y: ry, width: w, height: 3 }, ' ', Color::Reset, tarmac);
+        for dx in 0..w {
+            p.glyph(x0 + dx, ry, '▔', white);
+            p.glyph(x0 + dx, ry + 2, '▁', white);
+            if (dx / 3) % 2 == 0 && dx > 8 && dx + 8 < w {
+                p.glyph(x0 + dx, ry + 1, '━', white);
+            }
+        }
+        let side = if runways > 1 { sides[k as usize % sides.len()] } else { "" };
+        p.put(x0 + 1, ry + 1, &format!("║║09{side}"), white, tarmac, true);
+        let right = format!("27{side}║║");
+        p.put(x0 + w - right.chars().count() as u16 - 1, ry + 1, &right, white, tarmac, true);
+        // Runway lights on the grass either side.
+        for dx in (0..w).step_by(4) {
+            let c = if night { if (dx / 4 + (tick as u16) + k) % 2 == 0 { Color::Rgb(255, 230, 120) } else { Color::Rgb(120, 220, 255) } } else { nt((180, 180, 120)) };
+            p.glyph(x0 + dx, ry - 1, '•', c);
+            if ry + 3 < r.y + r.height {
+                p.glyph(x0 + dx, ry + 3, '•', c);
+            }
+        }
+        // A plane rolling down each runway, now and then lifting off.
+        let cycle = (w as u64 + 24).max(1);
+        let pos = ((tick + k as u64 * 37) % (cycle * 2)) as u16;
+        if pos < cycle as u16 {
+            let px = x0 + pos.min(w.saturating_sub(3));
+            let airborne = pos > w * 2 / 3;
+            let py = if airborne { ry - 1 } else { ry + 1 };
+            let bg = if airborne { grass } else { tarmac };
+            p.put(px, py, "✈", Color::White, bg, true);
+            if !airborne && px > x0 + 2 {
+                p.put(px - 2, py, "≈≈", nt((150, 150, 160)), tarmac, false);
+            }
         }
     }
 }

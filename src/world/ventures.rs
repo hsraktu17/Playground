@@ -434,6 +434,38 @@ pub struct Venture {
     /// Town Hall's young founder's grant toward finishing it (0 if none).
     #[serde(default)]
     pub young_grant: f64,
+    /// Its operating books (see vops.rs).
+    #[serde(default)]
+    pub ops: super::vops::VentureOps,
+    /// Bought by the town and joined into this venture (the airport).
+    #[serde(default)]
+    pub merged_into: Option<u64>,
+    /// Airports: runways and terminals (0 = a single one of each).
+    #[serde(default)]
+    pub runways: u32,
+    #[serde(default)]
+    pub terminals: u32,
+    /// Employee share plan: vested shares per member of staff (esop.rs).
+    #[serde(default)]
+    pub esop: BTreeMap<AgentId, super::esop::EsopGrant>,
+    /// Profit share paid to staff, and ESOP shares bought back, so far.
+    #[serde(default)]
+    pub esop_paid: f64,
+    #[serde(default)]
+    pub esop_bought: f64,
+    /// Public shares bought back and retired, what that cost, and when.
+    #[serde(default)]
+    pub buyback_shares: u64,
+    #[serde(default)]
+    pub buyback_spent: f64,
+    #[serde(default)]
+    pub last_buyback: f64,
+    /// People who put money into building it: id → their share of the profits.
+    #[serde(default)]
+    pub backers: BTreeMap<AgentId, f64>,
+    /// Backers' money not yet spent on the build.
+    #[serde(default)]
+    pub pot: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -441,6 +473,10 @@ pub struct Ventures {
     /// Ideas and sites from before budgets existed have been brought up to date.
     #[serde(default)]
     pub budgets_migrated: bool,
+    /// income_30 has been converted to one entry per day (it used to hold
+    /// one per payment, which made ventures look worth a third of the truth).
+    #[serde(default)]
+    pub income_daily: bool,
     #[serde(default)]
     pub ideas: Vec<Idea>,
     #[serde(default)]
@@ -460,6 +496,18 @@ pub struct Ventures {
     /// Old whispers re-read for custom ventures.
     #[serde(default)]
     pub seeded_custom: bool,
+    /// The last month tech takeovers were considered (techmerge.rs).
+    #[serde(default)]
+    pub last_takeover_month: i64,
+    /// The last month employee shares were vested (esop.rs).
+    #[serde(default)]
+    pub last_esop_month: i64,
+    /// Eden Airport bonds sold to residents (airportbuy.rs).
+    #[serde(default)]
+    pub airport_bonds: Option<super::airportbuy::AirportBonds>,
+    /// Sites of ventures joined into another (no longer on the map).
+    #[serde(default)]
+    pub merged_places: Vec<u32>,
     /// Visitors the airport brought in today (hotels and attractions share them).
     #[serde(default)]
     pub visitors_today: f64,
@@ -488,6 +536,9 @@ pub struct Ventures {
     pub investor_names_fixed: bool,
     #[serde(default)]
     pub categories_refined: bool,
+    /// The last month the council talked about building an airport (airportplan.rs).
+    #[serde(default)]
+    pub last_airport_council: i64,
 }
 
 impl World {
@@ -504,6 +555,11 @@ impl World {
 
     /// Take money from someone's cash, then savings. Returns what was paid.
     pub(super) fn pay_from(&mut self, id: AgentId, amount: f64) -> f64 {
+        // Town-owned ventures (owner: Town Hall) pay from the treasury.
+        if id == GOD_ID {
+            self.book("town venture costs", -amount);
+            return amount;
+        }
         let mut owed = amount;
         if let Some(a) = self.agents.get_mut(&id) {
             let t = owed.min(a.money.max(0.0));
@@ -602,8 +658,20 @@ impl World {
         }
     }
 
+    /// A custom venture that is really an airport (an airfield, an airstrip…).
+    pub fn is_airfield(v: &Venture) -> bool {
+        v.kind == VentureKind::Airport
+            || v.custom.as_ref().is_some_and(|c| {
+                let t = format!("{} {}", c.what, v.name).to_lowercase();
+                ["airport", "airfield", "airstrip", "air strip", "runway", "aerodrome", "skyway"].iter().any(|k| t.contains(k))
+            })
+    }
+
     /// What the finished building will be (its map role).
     fn final_role(v: &Venture) -> &'static str {
+        if Self::is_airfield(v) {
+            return "airport";
+        }
         match v.kind {
             VentureKind::Tech => "tech_works",
             VentureKind::Property => "home",
@@ -641,6 +709,15 @@ impl World {
             return Some("construction");
         }
         let v = self.civic.ventures.list.iter().find(|v| v.place == Some(place) && v.kind == VentureKind::Custom)?;
+        if Self::is_airfield(v) {
+            return Some("airport");
+        }
+        // Car makers get buildings of their own: a works with a yard of finished cars, a glass-fronted showroom.
+        if let Some(c) = v.custom.as_ref() {
+            if !c.what.contains("engine") && super::cars::about_cars(&c.what) {
+                return Some(if c.category == "industry" { "carworks" } else { "showroom" });
+            }
+        }
         Some(match v.custom.as_ref().map(|c| c.category.as_str()) {
             Some("hospitality") => "hotel",
             Some("leisure") => "attraction",
@@ -675,7 +752,7 @@ impl World {
     }
 
     /// Joining the airport: sign the bond, get the joining bonus.
-    fn sign_airport_bond(&mut self, i: usize, id: AgentId) {
+    pub(super) fn sign_airport_bond(&mut self, i: usize, id: AgentId) {
         let owner = self.civic.ventures.list[i].owner;
         let paid = self.pay_from(owner, AIRPORT_JOIN_BONUS);
         let end = self.year + AIRPORT_BOND_YEARS;
@@ -761,7 +838,7 @@ impl World {
                 let t = match v.kind {
                     VentureKind::Tech => return self.tech_title(v.id, id).map(|t| format!("{t} at {}", v.name)),
                     VentureKind::Airport => ["Ground Crew", "Check-in Agent", "Flight Dispatcher", "Operations Manager", "Airport Director"][r],
-                    _ => return None,
+                    _ => self.venture_staff_title(v, id),
                 };
                 return Some(format!("{t} at {}", v.name));
             }
@@ -814,7 +891,15 @@ impl World {
         self.consider_idea_from(who, kind, words, feeling, custom, false);
     }
 
-    fn consider_idea_from(&mut self, who: AgentId, kind: VentureKind, words: &str, feeling: f32, custom: Option<Custom>, own: bool) {
+    pub(super) fn consider_idea_from(&mut self, who: AgentId, kind: VentureKind, words: &str, feeling: f32, custom: Option<Custom>, own: bool) {
+        // Eden Airport (the town's) already flies for everyone: no new airfields.
+        if self.town_airport().is_some() && (kind == VentureKind::Airport || super::airportbuy::custom_is_aviation(&custom)) {
+            return;
+        }
+        // One airport at a time: none while another is being built or flying.
+        if kind == VentureKind::Airport && self.any_airport() {
+            return;
+        }
         let same = |k: VentureKind, c: &Option<Custom>| k == kind && (kind != VentureKind::Custom || c.as_ref().map(|c| c.what.clone()) == custom.as_ref().map(|c| c.what.clone()));
         if self.civic.ventures.ideas.iter().any(|i| i.owner == who && same(i.kind, &i.custom)) || self.civic.ventures.list.iter().any(|v| v.owner == who && same(v.kind, &v.custom) && v.stage == Stage::Building) {
             return;
@@ -866,7 +951,12 @@ impl World {
         } else {
             None
         };
-        let reach = own + partner.map(|p| self.wealth_of(p) * 0.6).unwrap_or(0.0);
+        let partner_in = partner.map(|p| self.wealth_of(p) * 0.6).unwrap_or(0.0);
+        // Something big and still short: who else would put money in?
+        let gap = total - own * 0.9 - partner_in;
+        let backers = if gap > 0.0 && cost >= super::airportplan::BIG_BUILD { self.raise_plan(idea.owner, partner, gap * 1.05) } else { vec![] };
+        let raised: f64 = backers.iter().map(|b| b.1).sum();
+        let reach = own + partner_in + raised;
         let afford = (reach / total).min(1.5) / 1.5;
         let t = &a.traits;
         let talent = |k: &str| a.talents.get(k).copied().unwrap_or(0.0) as f64;
@@ -903,6 +993,8 @@ impl World {
             format!("Eden already has {rivals} of those — about all a town this size needs")
         } else if score < 0.55 {
             "on reflection it felt too risky".to_string()
+        } else if !backers.is_empty() {
+            format!("with {} backers ready to put in about ${raised:.0}, it's within reach", backers.len())
         } else if partner.is_some() {
             format!("with {} putting money in, it's within reach", self.name(partner.unwrap()))
         } else {
@@ -911,7 +1003,7 @@ impl World {
         (score, why, partner)
     }
 
-    fn relationships_of(&self, id: AgentId) -> Vec<(AgentId, f32)> {
+    pub(super) fn relationships_of(&self, id: AgentId) -> Vec<(AgentId, f32)> {
         self.rels
             .iter()
             .filter_map(|((x, y), r)| if *x == id { Some((*y, r.affinity)) } else if *y == id { Some((*x, r.affinity)) } else { None })
@@ -956,6 +1048,8 @@ impl World {
             }
         }
         self.own_ideas_day();
+        self.car_makers_day();
+        self.town_airport_day();
         self.investor_day();
         self.land_day();
         self.revive_young_sites();
@@ -988,6 +1082,7 @@ impl World {
             }
         }
         // Build and run (airports first: they bring the visitors others serve).
+        self.income_daily_migrate();
         let mut order: Vec<usize> = (0..self.civic.ventures.list.len()).collect();
         order.sort_by_key(|i| self.civic.ventures.list[*i].kind != VentureKind::Airport);
         for i in order {
@@ -998,6 +1093,9 @@ impl World {
             }
         }
         self.pbanks_day();
+        self.airport_bonds_day();
+        self.tech_takeovers_day();
+        self.esop_day();
         self.cars_day();
         self.public_stake_day();
     }
@@ -1011,8 +1109,10 @@ impl World {
         // past the edge of town instead, from the farmers who own it).
         let estate = custom.as_ref().map(|c| c.category == "home").unwrap_or(false);
         let price = if estate { (cost * 0.03).round() } else { self.land_price() * plots as f64 };
-        let mut paid = self.pay_from(owner, price);
-        if paid < price {
+        // Town Hall builds on its own land: nothing changes hands.
+        let town = owner == GOD_ID;
+        let mut paid = if town { 0.0 } else { self.pay_from(owner, price) };
+        if paid < price && !town {
             if let Some(p) = partner {
                 paid += self.pay_from(p, price - paid);
             }
@@ -1033,6 +1133,7 @@ impl World {
             VentureKind::Airport => if self.civic.ventures.list.iter().any(|v| v.kind == VentureKind::Airport) { format!("{family} Airfield") } else { "Eden Airport".to_string() },
             VentureKind::Custom => custom.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| format!("{family} Ventures")),
         };
+        let name = if town && kind == VentureKind::Airport { "Eden Airport".to_string() } else { name };
         let name = self.fresh_venture_name(name, &first, custom.as_ref().map(|c| c.what.as_str()), None);
         // Partner's share follows what they'll put in.
         let own = self.wealth_of(owner);
@@ -1057,14 +1158,16 @@ impl World {
         };
         let builders: Vec<AgentId> = b.into_iter().take(crew).map(|x| x.0).collect();
         let bnames: Vec<String> = builders.iter().map(|x| self.name(*x)).collect();
-        let n = self.name(owner);
+        let n = if town { "Town Hall".to_string() } else { self.name(owner) };
         let pn = partner.map(|p| format!(", with {} as partner ({:.0}%)", self.name(p), share * 100.0)).unwrap_or_default();
         self.log(
             "land_bought",
             owner,
             partner,
             None,
-            if estate {
+            if town {
+                format!("Town Hall set aside {plots} plots of its own land and broke ground on {name}. Builders hired: {}. About {days:.0} days of work, ${cost:.0}, paid for by the town.", bnames.join(", "))
+            } else if estate {
                 format!("{n} bought open country past the edge of town for ${paid:.0} and broke ground on {name}{pn}, a private estate. Builders hired: {}. About {days:.0} days of work, ${:.1}M.", bnames.join(", "), cost / 1e6)
             } else {
                 format!("{n} bought {plots} plot{} of land from Town Hall for ${paid:.0} and broke ground on {name}{pn}. Builders hired: {}. About {days:.0} days of work, ${cost:.0}.", if plots == 1 { "" } else { "s" }, bnames.join(", "))
@@ -1081,22 +1184,39 @@ impl World {
             a.mood = lift(a.mood, 0.3);
         }
         self.feel(owner, "excited");
-        self.civic.ventures.list.push(Venture { id, kind, name, owner, partner, partner_share: share, plots, cost, spent: 0.0, started: self.year, build_days: days, stage: Stage::Building, opened: None, place: None, staff: vec![], builders, income: 0.0, income_30: vec![], residents: vec![], passengers: 0, newcomers: 0, custom, visitors: 0, stalled_days: 0, diary: vec![], hired: BTreeMap::new(), team_skill: 0.0, town_share: 0.0, town_paid: 0.0, town_income: 0.0, last_petition: None, royalty: 0.0, royalty_30: vec![], hire_policy: String::new(), policy_at: 0.0, outside_hires: 0, float: 0.0, share_sales: 0.0, dividends: 0.0, last_listing_thought: None, young_grant: 0.0, perks: vec![] });
+        self.civic.ventures.list.push(Venture { id, kind, name, owner, partner, partner_share: share, plots, cost, spent: 0.0, started: self.year, build_days: days, stage: Stage::Building, opened: None, place: None, staff: vec![], builders, income: 0.0, income_30: vec![], residents: vec![], passengers: 0, newcomers: 0, custom, visitors: 0, stalled_days: 0, diary: vec![], hired: BTreeMap::new(), team_skill: 0.0, town_share: 0.0, town_paid: 0.0, town_income: 0.0, last_petition: None, royalty: 0.0, royalty_30: vec![], hire_policy: String::new(), policy_at: 0.0, outside_hires: 0, float: 0.0, share_sales: 0.0, dividends: 0.0, last_listing_thought: None, young_grant: 0.0, perks: vec![], ops: Default::default(), merged_into: None, runways: 0, terminals: 0, esop: BTreeMap::new(), esop_paid: 0.0, esop_bought: 0.0, buyback_shares: 0, buyback_spent: 0.0, last_buyback: 0.0, backers: BTreeMap::new(), pot: 0.0 });
         let i = self.civic.ventures.list.len() - 1;
+        if owner == GOD_ID {
+            let vm = &mut self.civic.ventures.list[i];
+            vm.town_share = 1.0;
+            vm.town_paid = cost + price;
+            vm.hire_policy = "outside".into();
+        }
         self.ensure_site(i);
         let note = format!("Ground broken. {} builders on site.", self.civic.ventures.list[i].builders.len());
         self.site_note(i, note);
+        // Short of money for something big? Raise it from backers.
+        self.raise_backers(i);
     }
 
     fn build_step(&mut self, i: usize) {
         let v = self.civic.ventures.list[i].clone();
         let daily = v.cost / v.build_days;
-        let mut paid = self.pay_from(v.owner, daily * (1.0 - v.partner_share));
-        if let Some(p) = v.partner {
-            paid += self.pay_from(p, daily * v.partner_share);
-            // When the owner runs short, a partner who can afford it covers the gap.
-            if paid < daily && self.wealth_of(p) > (daily - paid) * 20.0 {
-                paid += self.pay_from(p, daily - paid);
+        // Backers' money goes in first.
+        let from_pot = v.pot.min(daily).max(0.0);
+        self.civic.ventures.list[i].pot -= from_pot;
+        let due = daily - from_pot;
+        let mut paid = from_pot;
+        // Town Hall keeps a reserve: the build waits when the treasury is low.
+        let town_short = v.owner == GOD_ID && self.civic.treasury < due + super::airportplan::TOWN_RESERVE;
+        if due > 0.0 && !town_short {
+            paid += self.pay_from(v.owner, due * (1.0 - v.partner_share));
+            if let Some(p) = v.partner {
+                paid += self.pay_from(p, due * v.partner_share);
+                // When the owner runs short, a partner who can afford it covers the gap.
+                if paid < daily && self.wealth_of(p) > (daily - paid) * 20.0 {
+                    paid += self.pay_from(p, daily - paid);
+                }
             }
         }
         // The last few percent: a site this close to done gets finished
@@ -1117,7 +1237,7 @@ impl World {
             if stalled == 3 && self.young_founder_grant(i) {
                 return;
             }
-            if stalled > 60 {
+            if stalled > 60 && v.owner != GOD_ID {
                 let n = self.name(v.owner);
                 self.log("venture_abandoned", v.owner, None, None, format!("{n} gave up on {} — the money ran out at {:.0}% built. Not every dream comes true.", v.name, 100.0 * v.spent / v.cost), json!({"venture": v.id}));
                 if let Some(a) = self.agents.get_mut(&v.owner) {
@@ -1128,7 +1248,7 @@ impl World {
                 return;
             }
             if rand::random_bool(0.1) {
-                let n = self.name(v.owner);
+                let n = self.venture_owner_name(&v);
                 self.log("venture_stalled", v.owner, None, v.place, format!("Work on {} has stalled — {n} is short of money ({:.0}% built).", v.name, 100.0 * v.spent / v.cost), json!({"venture": v.id}));
                 self.site_note(i, format!("Work stalled — {n} is short of money."));
             }
@@ -1161,7 +1281,7 @@ impl World {
     /// if its owner is still around.
     fn rescue_abandoned(&mut self, i: usize) {
         let v = &self.civic.ventures.list[i];
-        if v.cost <= 0.0 || v.spent / v.cost < 0.95 || v.place.is_none() || !self.agents.get(&v.owner).map(|a| a.alive()).unwrap_or(false) {
+        if v.merged_into.is_some() || v.cost <= 0.0 || v.spent / v.cost < 0.95 || v.place.is_none() || !self.agents.get(&v.owner).map(|a| a.alive()).unwrap_or(false) {
             return;
         }
         let (n, name, owner, partner, place, id) = (self.name(v.owner), v.name.clone(), v.owner, v.partner, v.place, v.id);
@@ -1199,7 +1319,7 @@ impl World {
                 p
             }
         };
-        let n = self.name(v.owner);
+        let n = self.venture_owner_name(&v);
         let text = match v.kind {
             VentureKind::Tech => format!("{} opened its doors: {n}'s new company will write software and build systems for Town Hall and Eden's firms. It's hiring the town's sharpest minds.", v.name),
             VentureKind::Property => format!("{} is finished: {n}'s new block of flats is ready for tenants from Eden's crowded homes.", v.name),
@@ -1324,6 +1444,8 @@ impl World {
         let given = self.venture_dividend(i, amount * self.civic.ventures.list[i].float);
         let total = amount;
         let amount = amount - given;
+        // Staff with employee shares get their part.
+        let amount = amount - self.esop_profit_share(i, amount);
         let v = &self.civic.ventures.list[i];
         let (o, p, s) = (v.owner, v.partner, v.partner_share);
         // Town Hall's public stake takes its cut first.
@@ -1335,9 +1457,11 @@ impl World {
         }
         let vid = self.civic.ventures.list[i].id;
         let heirs = self.civic.venture_heirs.get(&vid).cloned().unwrap_or_default();
-        if !self.pay_heirs(&heirs, rest * (1.0 - s), "ventures") {
+        let backed = self.pay_backers(i, rest);
+        let mine = (rest * (1.0 - s) - backed).max(0.0);
+        if !self.pay_heirs(&heirs, mine, "ventures") {
             if let Some(a) = self.agents.get_mut(&o) {
-                a.earn("ventures", rest * (1.0 - s));
+                a.earn("ventures", mine);
             }
         }
         if let Some(p) = p {
@@ -1345,12 +1469,15 @@ impl World {
                 a.earn("ventures", rest * s);
             }
         }
+        self.ops(i).owner += total;
+        self.civic.ventures.list[i].ops.today += total;
         let vm = &mut self.civic.ventures.list[i];
         vm.income += total;
-        if vm.income_30.len() >= 30 {
-            vm.income_30.remove(0);
+        // income_30 holds one entry per day (opened in ops_day): add to today's.
+        match vm.income_30.last_mut() {
+            Some(d) => *d += total,
+            None => vm.income_30.push(total),
         }
-        vm.income_30.push(total);
     }
 
     /// Hires one local person if anyone suitable is free. Returns false when
@@ -1383,7 +1510,7 @@ impl World {
             if v.kind == VentureKind::Airport {
                 self.sign_airport_bond(i, s);
             }
-            let (sn, on) = (self.name(s), self.name(v.owner));
+            let (sn, on) = (self.name(s), self.venture_owner_name(&v));
             self.log("venture_hired", v.owner, Some(s), Some(pid), format!("{on} hired {sn} ({from}) at {}. Staff: {}.", v.name, self.civic.ventures.list[i].staff.len()), json!({"venture": v.id}));
             return true;
         }
@@ -1412,11 +1539,12 @@ impl World {
             self.civic.ventures.list[i].hire_policy = "outside".into();
             self.sign_airport_bond(i, id);
         }
-        let (sn, on) = (self.name(id), self.name(v.owner));
+        let (sn, on) = (self.name(id), self.venture_owner_name(&v));
         self.log("venture_hired", v.owner, Some(id), Some(pid), format!("Nobody in Eden was free, so {on} hired {sn} from outside town — they flew in to work at {}. Staff: {}.", v.name, self.civic.ventures.list[i].staff.len()), json!({"venture": v.id, "outside": true}));
     }
 
     fn run_venture(&mut self, i: usize) {
+        self.ops_day(i);
         self.venture_perks_day(i);
         let v = self.civic.ventures.list[i].clone();
         let pop = self.agents.values().filter(|a| a.alive()).count() as f64;
@@ -1426,13 +1554,13 @@ impl World {
                 // The owner works here, unless they already run a business
                 // (then they split their time and count for half).
                 let owner_full = self.place_owner_to_venture(i);
-                // Hire fast while short-handed, toward a team of about five.
+                // Hire toward what the backlog needs and the income can carry
+                // (see techprod.rs), for whichever team is shortest.
                 let n = self.civic.ventures.list[i].staff.len();
-                // A team of engineers, sales reps and support, hiring for
-                // whichever it's shortest of.
+                let want = self.tech_headcount_target(i);
                 let talent = self.tech_hiring_talent(i);
-                if rand::random_bool(if n < 3 { 0.6 } else { 0.15 }) && !self.hire_venture_staff(i, 7, talent) {
-                    self.owner_hiring_choice(i, 7);
+                if n < want && rand::random_bool(if n < 3 { 0.6 } else if n * 2 < want { 0.35 } else { 0.2 }) && !self.hire_venture_staff(i, want, talent) {
+                    self.owner_hiring_choice(i, want);
                 }
                 let staff = self.civic.ventures.list[i].staff.clone();
                 let skill_of = |a: &Agent| 0.3 + a.talents.get("science").copied().unwrap_or(0.0) as f64 + 0.4 * a.tier.smarts() as f64;
@@ -1453,6 +1581,10 @@ impl World {
                         }
                         self.biz_book(f, "tech services", -each);
                     }
+                    let m = self.ops(i);
+                    m.takings += earn;
+                    m.staff_pay += earn * 0.3;
+                    m.output += earn;
                     self.pay_owner(i, earn * 0.7);
                     // Staff are paid a top-up on top of their town wage.
                     let top = earn * 0.3 / staff.len().max(1) as f64;
@@ -1465,6 +1597,12 @@ impl World {
                 // Its own product: what it made today from devices sold,
                 // after parts, commissions, repairs and adverts.
                 let profit = self.tech_product_day(i);
+                if profit != 0.0 {
+                    let m = self.ops(i);
+                    m.takings += profit.max(0.0);
+                    m.taxes += profit.max(0.0) * 0.05;
+                    m.costs += (-profit).max(0.0);
+                }
                 if profit > 0.0 {
                     self.book("venture taxes", profit * 0.05);
                     self.pay_owner(i, profit * 0.95);
@@ -1483,20 +1621,28 @@ impl World {
                         rent += r;
                     }
                 }
+                let m = self.ops(i);
+                m.takings += rent;
+                m.tenants = tenants.len() as u32;
+                m.customers = m.customers.max(tenants.len() as u64);
+                m.rent_short += (9.0 * tenants.len() as f64 - rent).max(0.0);
                 self.pay_owner(i, rent);
             }
             VentureKind::Custom => self.run_custom(i),
             VentureKind::Airport => {
                 self.airport_staff_day(i);
+                let (runways, terminals) = self.airport_size(i);
+                // More runways land more flights, as long as the terminals can handle them.
+                let capacity = (1.0 + 0.6 * (runways as f64 - 1.0)).min(0.5 + 0.5 * terminals as f64);
                 // Hire quickly while short-handed; fly someone in if Eden has nobody free.
                 let n = self.civic.ventures.list[i].staff.len();
-                let want = AIRPORT_STAFF.max(pop as usize / 10);
+                let want = (AIRPORT_STAFF + 5 * (terminals as usize - 1)).max(pop as usize / 10);
                 if n < want && rand::random_bool(if n < AIRPORT_STAFF { 0.6 } else { 0.25 }) && !self.hire_venture_staff(i, want, "comedy") && rand::random_bool(0.35) {
                     self.hire_venture_from_outside(i);
                 }
                 // Flights: residents travel, visitors arrive and spend.
-                let travellers = (pop * rf(0.02, 0.05) as f64).round();
-                let visitors = (rf(4.0, 14.0) as f64 * (1.0 + pop / 200.0)).round();
+                let travellers = (pop * rf(0.02, 0.05) as f64 * capacity.sqrt()).round();
+                let visitors = (rf(4.0, 14.0) as f64 * (1.0 + pop / 200.0) * capacity).round();
                 let fees = 12.0 * (travellers + visitors);
                 self.civic.ventures.visitors_today += visitors;
                 self.civic.ventures.list[i].passengers += (travellers + visitors) as u64;
@@ -1512,6 +1658,14 @@ impl World {
                     }
                 }
                 self.book("tourist taxes", visitors * 2.0);
+                let m = self.ops(i);
+                m.takings += fees;
+                m.staff_pay += fees * 0.25;
+                m.taxes += visitors * 2.0;
+                m.travellers += travellers as u64;
+                m.visitors += visitors as u64;
+                m.customers += (travellers + visitors) as u64;
+                m.town_spend += if spots.is_empty() { 0.0 } else { spend };
                 self.growth_royalty(i, visitors * 1.0, "visitors");
                 let staff = self.civic.ventures.list[i].staff.clone();
                 let top = fees * 0.25 / staff.len().max(1) as f64;
@@ -1522,7 +1676,7 @@ impl World {
                 }
                 self.pay_owner(i, fees * 0.75);
                 // Now and then a visitor decides to stay.
-                if rand::random_bool(0.04) {
+                if rand::random_bool((0.04 * capacity).min(0.2)) {
                     let req = SpawnRequest { age: Some(rf(21.0, 42.0) as f64), backstory: Some(format!("Flew in to {} on holiday and fell in love with Eden.", v.name)), ..Default::default() };
                     let id = self.spawn_unchecked(GOD_ID, req);
                     if let Some(a) = self.agents.get_mut(&id) {
@@ -1530,6 +1684,7 @@ impl World {
                         a.remember(format!("I flew into {} and decided to stay.", v.name));
                     }
                     self.civic.ventures.list[i].newcomers += 1;
+                    self.ops(i).newcomers += 1;
                     self.growth_royalty(i, 300.0, "newcomer");
                     let nn = self.name(id);
                     self.log("newcomer", id, None, v.place, format!("{nn} flew into {} for a holiday and decided to make Eden home.", v.name), json!({"venture": v.id}));
@@ -1574,6 +1729,7 @@ impl World {
         let n_locals = ((pop * from_residents * scale).round() as usize).min(locals.len());
         for k in 0..n_locals {
             let id = locals[rand::random_range(0..locals.len())];
+            self.ops_regular(i, id);
             if let Some(a) = self.agents.get_mut(&id) {
                 let p = (price * 0.7).min(a.money * 0.1);
                 a.money -= p;
@@ -1584,6 +1740,7 @@ impl World {
             }
             let _ = k;
         }
+        let served = takings;
         // Car factories earn what they sell (see cars.rs); an engine workshop
         // sells engines to them, plus parts and repairs for Eden's firms.
         let car_sales = if super::cars::is_car_maker(&v) || super::cars::is_engine_maker(&v) || super::cars::is_car_dealer(&v) { Some(self.collect_car_sales(v.id)) } else { None };
@@ -1609,6 +1766,14 @@ impl World {
             takings += self.collect_bank_profit(v.id);
         }
         self.civic.ventures.list[i].visitors += guests as u64;
+        let m = self.ops(i);
+        m.takings += takings;
+        m.staff_pay += takings * 0.3;
+        m.taxes += takings * 0.05;
+        m.visitors += guests.round() as u64;
+        m.locals += n_locals as u64;
+        m.customers += guests.round() as u64 + n_locals as u64;
+        m.output += (takings - served).max(0.0);
         let top = takings * 0.3 / staff.len().max(1) as f64;
         for s in staff {
             if let Some(a) = self.agents.get_mut(&s) {
@@ -1625,11 +1790,35 @@ impl World {
             .list
             .iter()
             .map(|v| {
-                json!({"id": v.id, "kind": v.kind, "what": vlabel(v.kind, &v.custom), "category": v.custom.as_ref().map(|c| c.category.clone()), "size": v.custom.as_ref().map(|c| c.size.clone()), "visitors": v.visitors, "name": v.name, "owner": self.name(v.owner), "partner": v.partner.map(|p| self.name(p)), "partner_share": v.partner_share,
+                {
+                let mut j = json!({"id": v.id, "kind": v.kind, "what": vlabel(v.kind, &v.custom), "category": v.custom.as_ref().map(|c| c.category.clone()), "size": v.custom.as_ref().map(|c| c.size.clone()), "visitors": v.visitors, "name": v.name, "owner": self.venture_owner_name(v), "partner": v.partner.map(|p| self.name(p)), "partner_share": v.partner_share,
                     "stage": v.stage, "built_pct": (v.spent / v.cost).min(1.0), "cost": v.cost, "plots": v.plots, "started": v.started, "opened": v.opened, "place": v.place,
                     "team_skill": v.team_skill, "perks": super::perks::perks_of(v).iter().map(|p| json!({"name": p.0, "what": p.1})).collect::<Vec<_>>(), "perks_chosen": !v.perks.is_empty(), "perk_cost_per_staff_day": super::perks::perk_cost(v), "town_share": v.town_share, "town_paid": v.town_paid, "town_income": v.town_income, "last_petition": v.last_petition, "royalty_total": v.royalty, "hire_policy": v.hire_policy, "outside_hires": v.outside_hires, "tech": self.tech_json(v.id), "stock": self.civic.exchange.listings.get(&(super::stock::VENTURE_KEY + v.id)).map(|l| json!({"price": l.price, "market_cap": l.price * l.count() as f64, "public_share": v.float, "unsold": l.ipo_left, "raised": v.share_sales, "dividends_paid": v.dividends})), "royalty_30d": v.royalty_30.iter().filter(|r| self.year - r.0 < 30.0 / 365.0).map(|r| r.1).sum::<f64>(), "bonds": if v.kind == VentureKind::Airport { v.staff.iter().map(|s| json!({"name": self.name(*s), "until": v.hired.get(s).map(|h| h + AIRPORT_BOND_YEARS)})).collect::<Vec<_>>() } else { vec![] }, "staff": v.staff.iter().map(|s| self.name(*s)).collect::<Vec<_>>(), "builders": v.builders.iter().map(|s| self.name(*s)).collect::<Vec<_>>(),
-                    "income_total": v.income, "income_30d": v.income_30.iter().sum::<f64>(), "passengers": v.passengers, "newcomers": v.newcomers,
-                    "residents": self.agents.values().filter(|a| a.alive() && v.place == Some(a.home)).count()})
+                    "income_total": v.income, "income_30d": v.income_30.iter().sum::<f64>(), "ipo": self.venture_ipo_json(v), "ops": self.venture_ops_json(v), "passengers": v.passengers, "newcomers": v.newcomers,
+                    "residents": self.agents.values().filter(|a| a.alive() && v.place == Some(a.home)).count()});
+                if let Some(m) = v.merged_into {
+                    j["stage"] = json!("merged");
+                    j["merged_into"] = json!(vs.list.iter().find(|x| x.id == m).map(|x| x.name.clone()));
+                }
+                j["town_owned"] = json!(v.town_share >= 1.0);
+                j["backers"] = json!(v.backers.iter().map(|(id, sh)| json!({"name": self.name(*id), "share": sh})).collect::<Vec<_>>());
+                j["pot"] = json!(v.pot);
+                if let Some(i) = vs.list.iter().position(|x| x.id == v.id) {
+                    j["esop"] = self.esop_json(i);
+                }
+                let parts: Vec<serde_json::Value> = vs.list.iter().filter(|x| x.merged_into == Some(v.id)).map(|x| json!({"name": x.name, "owner": self.name(x.owner), "what": vlabel(x.kind, &x.custom), "paid": x.town_paid, "earned": x.income})).collect();
+                if !parts.is_empty() {
+                    j["merged_from"] = json!(parts);
+                }
+                if v.kind == VentureKind::Airport {
+                    if v.town_share >= 1.0 {
+                        j["investor_bonds"] = self.airport_bonds_json();
+                    }
+                    j["runways"] = json!(v.runways.max(1));
+                    j["terminals"] = json!(v.terminals.max(1));
+                }
+                j
+                }
             })
             .collect();
         let ideas: Vec<serde_json::Value> = vs.ideas.iter().map(|i| json!({"who": self.name(i.owner), "idea": vlabel(i.kind, &i.custom), "own": i.own, "words": i.words, "decides_in_days": ((i.decide_at - self.year) * 365.0).max(0.0)})).collect();
@@ -1696,6 +1885,9 @@ impl World {
         if pop >= 200.0 && count_cat("finance") < 1.0 + pop / 400.0 {
             needs.push((VentureKind::Custom, "an investment bank", format!("Eden has {pop:.0} people and plenty of savings, but no private bank or investment firm to lend to its founders"), 0.45));
         }
+        if !airport && pop >= super::airportplan::AIRPORT_POP {
+            needs.push((VentureKind::Airport, "an airport", format!("Eden has {pop:.0} people and no way to fly in or out"), 0.35 + pop / 1000.0));
+        }
         if pop / 80.0 > count_kind(VentureKind::Tech) {
             needs.push((VentureKind::Tech, "a tech company", "Eden's firms need more software than its tech companies can write".to_string(), 0.35));
         }
@@ -1747,7 +1939,7 @@ impl World {
             .values()
             .filter(|a| a.alive() && a.is_adult() && a.age_years < 65.0 && !self.in_jail(a.id) && !pending.contains(&a.id))
             .map(|a| (a, a.money.max(0.0) + self.savings_of(a.id)))
-            .filter(|(_, w)| *w > 60_000.0)
+            .filter(|(_, w)| *w > if pick.0 == VentureKind::Airport { 200_000.0 } else { 60_000.0 })
             .map(|(a, w)| {
                 let t = &a.traits;
                 let owned = self.civic.ventures.list.iter().filter(|v| v.owner == a.id && v.stage != Stage::Abandoned).count() as f64;

@@ -187,6 +187,7 @@ impl App {
                     kpi("in debt", debt.to_string(), "worth below $0", Color::LightRed),
                 ]
             }
+            View::Ventures => self.ventures_kpis(),
             View::Transit => {
                 let t = &self.transit;
                 let q = n(&t["roads"]["condition"]);
@@ -300,6 +301,9 @@ impl App {
         let right = Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).split(cols[1]);
         if self.view == View::Wealth {
             return self.draw_wealth(f, body);
+        }
+        if self.view == View::Ventures {
+            return self.draw_ventures(f, body);
         }
         if self.view == View::Family {
             // Tree of the selected person, all family lines, and the pyramid.

@@ -35,11 +35,31 @@ Fast-forward test with no tokens (one sim year per real second):
 | `playground pause` / `resume` / `stop` | `p` | |
 | `playground status`, `agents`, `inspect ID`, `events` | | |
 
-TUI: the **town map** shows every house and place as a tile with who is inside and
+TUI: the map opens as a **3D city** — every building a solid with its own roof, sun
+shadows, lit windows at night — seen from a camera that circles the selected building:
+drag or `,` `.` to turn, `PgUp`/`PgDn` to tilt, `+`/`-` or the wheel to zoom, `o` to
+orbit, `r` to reset, `g` for the flat map. The **town map** shows every house and place as a tile with who is inside and
 what they're doing — click a tile (or arrows) to see the people there, their
 activity, mood, and what was recently said there; click a name to open their soul
 (traits, needs, relationships, memories, life story). `v` toggles the beings list,
 `Tab` cycles the feed (highlights / conversations / life events / raw), `?` help.
+
+## The city in the browser (React + three.js)
+`web3d/` is a React app that draws Eden as a 3D city with react-three-fiber, with a
+2D map of the same town, day and night, search, and crowd / mood / money colouring.
+
+It also has every screen the terminal has, as tabs with the same keys: People, Love,
+Town Hall, Economy, Family, Calendar, Bank, Politics, Stocks, Transit, Wealth, Ventures,
+Election and Research. Click a name to open a person (whisper, bless, smite), click a
+building and "go inside" to stand in it; "create" and "pause" are in the top bar.
+
+```bash
+npm --prefix web3d install
+npm --prefix web3d run dev      # http://localhost:5199
+```
+
+It finds the Eden server on port 7777 or 7778 by itself; set `EDEN_URL` for anywhere
+else. `web/city.html` is the same city as one plain page, served by the Eden server at `/`.
 
 ## Claude desktop panel
 A mod at `~/.claude/dev-mods/<session>/eden/` adds an **Eden** pane beside the chat

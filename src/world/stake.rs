@@ -68,11 +68,13 @@ impl World {
         }
         let (mut yes, mut no) = (Vec::new(), Vec::new());
         for c in &voters {
-            let lean = match self.party_of(*c) {
-                Some("Merchants' Guild") => 0.4,
-                Some("Progress League") => 0.2,
-                Some("Lantern Party") => 0.15,
-                Some("Green Commons") => -0.35,
+            let lean = match self.party_of(*c).and_then(|p| self.party(p)).map(|p| p.focus.as_str()) {
+                Some("business") => 0.4,
+                Some("low_taxes") => 0.3,
+                Some("science") => 0.2,
+                Some("festivals") => 0.15,
+                Some("health") => -0.15,
+                Some("parks") => -0.35,
                 _ => 0.0,
             };
             let regard = self.rels.get(&key(*c, v.owner)).map(|r| r.affinity as f64).unwrap_or(0.0);
