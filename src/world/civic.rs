@@ -7,6 +7,9 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Civic {
+    /// Residents' daydreams of businesses Eden has never seen.
+    #[serde(default)]
+    pub dreams: super::dreams::Dreams,
     /// Public works: the electricity department and those that follow it.
     #[serde(default)]
     pub utilities: super::utilities::Utilities,

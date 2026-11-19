@@ -28,6 +28,8 @@ const PE: f64 = 9.0;
 const MARGIN: f64 = 0.35;
 /// What a trader needs in hand before investing.
 const MIN_PURSE: f64 = 800.0;
+/// Savings and cash it takes before an open, calm mind plays the market daily.
+const BOLD_WEALTH: f64 = 25_000.0;
 /// Venture listings are keyed apart from businesses: this plus the venture's id.
 pub const VENTURE_KEY: u64 = 1 << 40;
 /// Ventures split into more, cheaper shares so ordinary people can afford them.
@@ -471,15 +473,24 @@ impl World {
             a.qty > 0 && now - a.since < ASK_DAYS && self.civic.exchange.listings.contains_key(&a.bid) && self.agents.get(&a.seller).map(|x| x.alive()).unwrap_or(false)
         });
         self.civic.exchange.asks = asks;
+        // How the whole market did over the past week.
+        let ih = &self.civic.exchange.index_history;
+        let market_week = ih.get(ih.len().saturating_sub(7)).zip(ih.last()).map(|(a, b)| b / a - 1.0).unwrap_or(0.0);
         // Traders.
         let traders: Vec<AgentId> = self.agents.values().filter(|a| a.alive() && a.is_adult() && !self.in_jail(a.id) && !self.in_rehab(a.id)).map(|a| a.id).collect();
         for t in traders {
-            if !chance(0.08) {
+            let bold = self.is_bold_trader(t);
+            // Bold traders watch the market every day; everyone else now and then.
+            if !chance(if bold { 1.0 } else { 0.08 }) {
                 continue;
             }
             let a = &self.agents[&t];
             let (open, consc, neuro) = (a.traits.openness as f64, a.traits.conscientiousness as f64, a.traits.neuroticism as f64);
             let purse = a.money;
+            // What they're willing to put in: cash on hand plus a slice of their
+            // savings — bigger for open, calm minds, and much bigger for bold traders.
+            let saved = self.savings_of(t);
+            let invest = purse.max(0.0) + saved * if bold { 0.5 } else { (0.05 + 0.25 * open) * (1.0 - 0.6 * neuro) };
             let mine: Vec<(u64, u64)> = self.civic.exchange.holdings.get(&t).map(|h| h.iter().map(|(k, v)| (*k, *v)).collect()).unwrap_or_default();
             let founder_of = |w: &World, b: u64| w.businesses.get(&b).map(|x| x.founders.contains(&t)).unwrap_or(false);
             // Sell: need cash, take profits, or panic.
@@ -493,8 +504,10 @@ impl World {
                 let week = l.history.len().saturating_sub(7);
                 let drop = l.history.get(week).map(|p| l.price / p - 1.0).unwrap_or(0.0);
                 let need = purse < 100.0;
-                let rich = l.price > l.fair * (1.15 + 0.3 * open) && chance(0.4 + 0.4 * consc);
-                let panic = drop < -0.12 && chance(neuro);
+                // Bold traders take profits quickly; others wait for a clear overshoot.
+                let rich = if bold { l.price > l.fair * 1.08 && chance(0.5) } else { l.price > l.fair * (1.15 + 0.3 * open) && chance(0.4 + 0.4 * consc) };
+                // Bold traders hold their nerve through a fall; that's when they buy.
+                let panic = !bold && drop < -0.12 && chance(neuro);
                 if !(need || rich || panic) {
                     continue;
                 }
@@ -572,12 +585,15 @@ impl World {
                     self.feel(t, "frustrated");
                 }
             }
-            if sold || purse < MIN_PURSE {
+            if sold || invest < MIN_PURSE {
                 continue;
             }
             // Buy: cheap against fair value (careful investors) or rising fast (bold ones).
-            let budget = purse * (0.05 + 0.15 * open) * (1.0 - 0.5 * neuro);
-            let mut best: Option<(u64, f64)> = None;
+            let budget = invest * if bold { 0.25 + 0.15 * open } else { (0.05 + 0.15 * open) * (1.0 - 0.5 * neuro) };
+            let (keen, cap) = if bold { (0.04, 800) } else { (0.1, 150) };
+            // When the whole market has slid, bold traders go shopping with more.
+            let budget = if bold && market_week < -0.04 { budget * 1.5 } else { budget };
+            let mut best: Option<(u64, f64, bool)> = None;
             for b in &ids {
                 let l = &self.civic.exchange.listings[b];
                 if l.price > budget {
@@ -586,18 +602,23 @@ impl World {
                 let value = (l.fair / l.price - 1.0) * (0.5 + consc);
                 let month = l.history.len().saturating_sub(30);
                 let trend = l.history.get(month).map(|p| l.price / p - 1.0).unwrap_or(0.0) * (0.3 + open);
-                let s = value + trend + rf(-0.1, 0.1) as f64;
-                if s > 0.1 && best.map(|x| s > x.1).unwrap_or(true) {
-                    best = Some((*b, s));
+                // Bold traders buy the dip: a sharp fall in a sound company (not
+                // far above what it earns) is a bargain, not a warning.
+                let week = l.history.len().saturating_sub(7);
+                let fall = -l.history.get(week).map(|p| l.price / p - 1.0).unwrap_or(0.0);
+                let dip = bold && fall > 0.06 && l.price < l.fair * 0.95 && l.price >= 10.0;
+                let s = if dip { value + fall * 3.0 + trend.max(0.0) } else { value + trend } + rf(-0.1, 0.1) as f64;
+                if s > keen && best.map(|x| s > x.1).unwrap_or(true) {
+                    best = Some((*b, s, dip));
                 }
             }
-            let Some((b, _)) = best else { continue };
+            let Some((b, _, dip)) = best else { continue };
             let l = self.civic.exchange.listings[&b].clone();
-            let wanted = ((budget / l.price).floor() as u64).min(60);
+            let wanted = ((budget / l.price).floor() as u64).min(cap);
             let offered: u64 = self.civic.exchange.asks.iter().filter(|a| a.bid == b && a.seller != t).map(|a| a.qty).sum();
             // Holders waiting to sell come first: they've been in line longest.
             if offered > 0 && wanted > 0 {
-                self.buy_from_holders(t, b, wanted, l.price, place);
+                self.buy_from_holders(t, b, wanted, l.price, place, dip);
                 continue;
             }
             if l.ipo_left + l.pool == 0 {
@@ -613,7 +634,7 @@ impl World {
                 continue;
             }
             let value = qty as f64 * l.price;
-            self.agents.get_mut(&t).unwrap().money -= value;
+            self.pay_from(t, value);
             self.change_holding(t, b, qty as i64, value);
             let from_ipo = qty.min(l.ipo_left);
             let lm = self.civic.exchange.listings.get_mut(&b).unwrap();
@@ -633,7 +654,14 @@ impl World {
             }
             if value >= 500.0 {
                 let (tn, bn) = (self.name(t), self.listing_name(b));
-                self.log("stock_trade", t, None, place, format!("{tn} bought {qty} shares of {bn} at ${:.2} (${value:.0}).", l.price), json!({"business_id": b, "qty": qty, "price": l.price}));
+                let text = if dip {
+                    format!("{tn}, one of Eden's bold traders, bought the dip: {qty} shares of {bn} at ${:.2} (${value:.0}) while others were selling.", l.price)
+                } else if bold {
+                    format!("{tn}, one of Eden's bold traders, bought {qty} shares of {bn} at ${:.2} (${value:.0}).", l.price)
+                } else {
+                    format!("{tn} bought {qty} shares of {bn} at ${:.2} (${value:.0}).", l.price)
+                };
+                self.log("stock_trade", t, None, place, text, json!({"business_id": b, "qty": qty, "price": l.price, "bold": bold, "dip": dip}));
             }
             self.feel(t, "hopeful");
         }
@@ -698,9 +726,15 @@ impl World {
         }
     }
 
+    /// Eden's bold traders: open, calm, well-off adults who play the market daily.
+    pub(super) fn is_bold_trader(&self, id: AgentId) -> bool {
+        let Some(a) = self.agents.get(&id) else { return false };
+        a.traits.openness > 0.65 && a.traits.neuroticism < 0.45 && a.age_years < 75.0 && self.wealth_of(id) >= BOLD_WEALTH
+    }
+
     /// A trader buys up to `wanted` shares straight from holders with standing
     /// sell orders, oldest first, at today's price.
-    fn buy_from_holders(&mut self, buyer: AgentId, b: u64, wanted: u64, price: f64, place: Option<u32>) {
+    fn buy_from_holders(&mut self, buyer: AgentId, b: u64, wanted: u64, price: f64, place: Option<u32>, dip: bool) {
         let cname = self.listing_name(b);
         let mut left = wanted;
         let mut bought = 0u64;
@@ -718,13 +752,13 @@ impl World {
                 continue;
             }
             let value = q as f64 * price;
-            if self.agents[&buyer].money < value {
+            if self.wealth_of(buyer) < value {
                 break;
             }
             let held = self.held(a.seller, b);
             let paid = self.civic.exchange.cost.get(&a.seller).and_then(|c| c.get(&b)).copied().unwrap_or(0.0);
             let avg = paid / held.max(1) as f64;
-            self.agents.get_mut(&buyer).unwrap().money -= value;
+            self.pay_from(buyer, value);
             self.change_holding(buyer, b, q as i64, value);
             self.change_holding(a.seller, b, -(q as i64), -avg * q as f64);
             self.agents.get_mut(&a.seller).unwrap().earn("sold shares", value);
@@ -755,7 +789,12 @@ impl World {
             let (bn, cn) = (self.name(buyer), cname);
             sellers.dedup();
             let from = if sellers.len() == 1 { sellers[0].clone() } else { format!("{} and {} other{}", sellers[0], sellers.len() - 1, if sellers.len() == 2 { "" } else { "s" }) };
-            self.log("stock_trade", buyer, None, place, format!("{bn} bought {bought} shares of {cn} at ${price:.2} (${value:.0}) straight from {from}, who had been waiting for a buyer."), json!({"business_id": b, "qty": bought, "price": price, "from_holders": true}));
+            let text = if dip {
+                format!("{bn}, one of Eden's bold traders, bought the dip: {bought} shares of {cn} at ${price:.2} (${value:.0}) straight from {from}, who wanted out.")
+            } else {
+                format!("{bn} bought {bought} shares of {cn} at ${price:.2} (${value:.0}) straight from {from}, who had been waiting for a buyer.")
+            };
+            self.log("stock_trade", buyer, None, place, text, json!({"business_id": b, "qty": bought, "price": price, "from_holders": true, "dip": dip}));
         }
     }
 

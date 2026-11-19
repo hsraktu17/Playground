@@ -332,7 +332,7 @@ pub fn unfair_words(s: &str) -> Option<&'static str> {
 }
 
 /// Words for things no town like Eden could build.
-fn impossible_words(s: &str) -> Option<String> {
+pub(super) fn impossible_words(s: &str) -> Option<String> {
     let s = s.to_lowercase();
     ["spaceship", "rocket", "space station", "moon base", "teleport", "time machine", "nuclear", "warp", "flying car", "immortal", "dragon", "castle in the sky", "colony on mars"]
         .iter()

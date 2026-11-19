@@ -235,6 +235,19 @@ fn mock_reply(req: &BrainRequest) -> String {
         "Sometimes I wonder if someone is watching over us.",
     ];
     let accept = req.purpose.starts_with("decide") && rand::random_bool(0.6);
+    let dreams = [
+        ("hot-air balloon rides", "Sky over Eden Balloons", "leisure", "medium", 180000),
+        ("a floating sauna on the river", "Danube Steam Raft", "leisure", "small", 90000),
+        ("an escape room", "The Locked Lantern", "leisure", "small", 60000),
+        ("a cat cafe", "Whiskers & Steam", "hospitality", "small", 45000),
+        ("a night market under string lights", "Moonlight Bazaar", "shop", "medium", 120000),
+    ];
+    let d = dreams[rand::random_range(0..dreams.len())];
+    let venture = if req.purpose == "dream_venture" {
+        serde_json::json!({"what": d.0, "name": d.1, "category": d.2, "size": d.3, "budget": d.4, "why": "Nothing like it exists here, and people want something new to do."})
+    } else {
+        serde_json::Value::Null
+    };
     serde_json::json!({
         "say": lines[rand::random_range(0..lines.len())],
         "thought": "(mock thought)",
@@ -251,6 +264,7 @@ fn mock_reply(req: &BrainRequest) -> String {
         "finding": "A small effect that might be real.",
         "discovery_name": "The Mock Effect",
         "summary": "It works, mostly, on Tuesdays.",
+        "venture": venture,
         "emotion": (["happy", "playful", "teasing", "flirty", "sad", "crying", "jealous", "anxious", "proud"][rand::random_range(0..9)]),
     })
     .to_string()

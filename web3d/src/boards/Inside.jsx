@@ -5,6 +5,7 @@ import { CourtBlock, Loading, PoliticsBlock, StocksBlock, TransitBlock, kindIcon
 import { ElectionBlock } from './Election.jsx';
 import { VentureDetail } from './Ventures.jsx';
 import { BizProducts } from './Products.jsx';
+import Interior from '../interior/Interior.jsx';
 
 const flows = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]);
 
@@ -79,6 +80,7 @@ export function Inside({ id }) {
   const w = useWorld();
   const d = useApi('/place/' + id, 5000);
   const [tab, setTab] = useState(null);
+  const [view, setView] = useState('3d');
   if (!d || !d.ok) return d && !d.ok ? <div className="board"><div className="dim pad">That place is not there any more.</div></div> : <Loading />;
   const x = d.extra || {}, here = d.here || [];
   const sections = [];
@@ -99,10 +101,11 @@ export function Inside({ id }) {
       <div className="place-head">
         <h1>{kindIcon(d.kind)} {d.name} <small>{d.kind} · {String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')} · {yr(d.year)}</small></h1>
         <span className="dim">👻 you are here, unseen</span>
+        <div className="seg small inline"><button className={view === '3d' ? 'on' : ''} onClick={() => setView('3d')}>🏢 walk inside</button><button className={view === 'records' ? 'on' : ''} onClick={() => setView('records')}>📋 records</button></div>
         <button onClick={() => w.showOnMap(id)}>show on the map</button>
         {x.owner !== undefined && <button onClick={() => w.act('/sell/' + id, {}, 'Put up for sale.')}>🏷 put up for sale</button>}
       </div>
-      <div className="board-cols three">
+      {view === '3d' ? <Interior d={d} role={d.role} /> : <div className="board-cols three">
         <div className="board-side">
           <Card title={`🪑 Here now · ${here.length}`} className="scroll">
             {here.length === 0 && <Line dim>Nobody — the lights are off.</Line>}
@@ -123,7 +126,7 @@ export function Inside({ id }) {
           {cur ? cur[1] : <Line dim>A quiet place: no books or records are kept here.</Line>}
         </Card>
         <div className="board-side"><Card title="👂 Overheard here" className="grow"><EventList events={[...(d.events || [])].sort((a, b) => b.id - a.id)} empty="Nothing has happened here lately." /></Card></div>
-      </div>
+      </div>}
     </div>
   );
 }

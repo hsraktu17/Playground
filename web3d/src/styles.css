@@ -193,3 +193,22 @@
   .pstat { font-variant-numeric: tabular-nums; } .pstat small { display: block; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
   .biz { padding: 3px 0 2px; border-bottom: 1px solid rgba(255, 255, 255, .05); } .biz .pcards { margin-left: 14px; }
   .sells { color: #7fe0ea; font-size: 12px; }
+  /* Walking inside a building */
+  .interior { position: relative; flex: 1; min-height: 0; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: #0b0e16; }
+  .int-canvas { position: absolute; inset: 0; }
+  .int-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .int-tag { position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; padding: 1px 6px; border-radius: 8px; font-size: 11px; white-space: nowrap; background: rgba(16, 20, 30, .72); color: var(--ink); border: 1px solid rgba(255, 255, 255, .15); }
+  .int-tag.staff { border-color: rgba(255, 215, 90, .6); }
+  .int-tag:hover { background: var(--gold); color: #1a1505; }
+  .int-head { position: absolute; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 1px; padding: 8px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+  .int-head b { font-size: 15px; }
+  .int-floors { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 3px; padding: 6px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); max-height: calc(100% - 20px); overflow: auto; }
+  .int-floors button { display: grid; grid-template-columns: 22px 1fr auto; align-items: center; gap: 6px; min-width: 170px; text-align: left; background: transparent; color: var(--dim); border: 1px solid transparent; border-radius: 7px; padding: 4px 8px; cursor: pointer; font: inherit; }
+  .int-floors button span { font-weight: 700; color: var(--ink); }
+  .int-floors button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .int-floors button i { font-style: normal; font-size: 11px; background: rgba(255, 255, 255, .12); border-radius: 8px; padding: 0 6px; color: var(--ink); }
+  .int-floors button.on { background: var(--gold); color: #1a1505; } .int-floors button.on span, .int-floors button.on i { color: #1a1505; }
+  .int-floors button:disabled { opacity: .3; cursor: default; }
+  .int-floors button:first-child, .int-floors button:last-child { display: block; min-width: 0; text-align: center; }
+  .int-empty { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 7px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+  .int-hover { position: absolute; display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 9px; background: rgba(16, 20, 30, .92); border: 1px solid var(--line); pointer-events: none; max-width: 280px; font-size: 12px; }

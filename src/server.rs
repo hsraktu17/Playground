@@ -240,6 +240,21 @@ impl App {
                     let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
                     let _ = results.send(JobResult::Research { job, reply: o.reply, tokens });
                 }
+                Job::Dream(job) => {
+                    let o = brain
+                        .think(BrainRequest {
+                            agent_id: job.agent,
+                            tier: job.tier,
+                            capability: job.cap,
+                            purpose: "dream_venture".into(),
+                            system: job.system.clone(),
+                            prompt: job.prompt.clone(),
+                        })
+                        .await;
+                    let tokens = o.record.input_tokens + o.record.output_tokens;
+                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+                    let _ = results.send(JobResult::Dream { job, reply: o.reply, tokens });
+                }
                 Job::Whisper(job) => {
                     let o = brain
                         .think(BrainRequest {

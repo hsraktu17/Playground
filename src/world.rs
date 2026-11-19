@@ -68,6 +68,7 @@ mod labstaff;
 mod psyche;
 mod restaurants;
 mod research;
+mod dreams;
 mod shopping;
 mod utilities;
 mod services;
@@ -146,12 +147,15 @@ pub enum Job {
     Convo(ConvoJob),
     Whisper(WhisperJob),
     Research(ResearchJob),
+    /// A resident daydreaming up a new kind of business (see dreams.rs).
+    Dream(WhisperJob),
 }
 
 pub enum JobResult {
     Convo { job: ConvoJob, a: Option<Reply>, b: Option<Reply>, tokens: i64 },
     Whisper { job: WhisperJob, reply: Option<Reply>, tokens: i64 },
     Research { job: ResearchJob, reply: Option<Reply>, tokens: i64 },
+    Dream { job: WhisperJob, reply: Option<Reply>, tokens: i64 },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -703,6 +707,8 @@ impl World {
         let dd = (dy * 365.0) as f32;
         let ids: Vec<AgentId> = self.agents.keys().copied().collect();
         let mut jobs = Vec::new();
+        // A due daydream gets the next free thinking slot, ahead of chit-chat.
+        self.dream_tick(&mut jobs);
         for s in 0..steps {
             self.year += dy;
             let hour = (self.year * 365.0 * 24.0) % 24.0;
@@ -1528,6 +1534,11 @@ impl World {
                 self.llm_in_flight = self.llm_in_flight.saturating_sub(1);
                 self.tokens_used += tokens;
                 self.apply_research(job, reply);
+            }
+            JobResult::Dream { job, reply, tokens } => {
+                self.llm_in_flight = self.llm_in_flight.saturating_sub(1);
+                self.tokens_used += tokens;
+                self.apply_dream(job, reply);
             }
             JobResult::Whisper { job, reply, tokens } => {
                 self.llm_in_flight = self.llm_in_flight.saturating_sub(1);

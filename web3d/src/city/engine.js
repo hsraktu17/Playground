@@ -1291,6 +1291,44 @@ export const headline = () => latest;
 // ───────────────────────── what React uses
 const heat = v => v < 0.33 ? 0x5082e6 : v < 0.55 ? 0x5ac86e : v < 0.8 ? 0xe6c846 : 0xf05a46;
 
+// Rolling stock, front toward +z, rail top at y = 0. Split like the road vehicles: paint (instance-coloured
+// livery), trim (light grey roof, doors and stripe), dark (glazing, bogies, wheels, underframe) and lamps.
+let TRAINS = null;
+function trainGeo() {
+  if (TRAINS) return TRAINS;
+  const B = (w, h, d, x, y, z) => new THREE.BoxGeometry(w, h, d).translate(x, y + h / 2, z);
+  const wheel = (x, z) => new THREE.CylinderGeometry(0.46, 0.46, 0.2, 14).rotateZ(Math.PI / 2).translate(x, 0.46, z);
+  const roof = (w, d, y, z = 0) => new THREE.CylinderGeometry(w / 2, w / 2, d, 18, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2).rotateZ(Math.PI / 2).scale(1, 0.32, 1).translate(0, y, z);
+  const tint = (g, c) => { const col = new THREE.Color(c), n = g.attributes.position.count, a = new Float32Array(n * 3); for (let i = 0; i < n; i++) col.toArray(a, i * 3); g.setAttribute('color', new THREE.BufferAttribute(a, 3)); return g; };
+  const bogie = z => [B(2.3, 0.55, 2.4, 0, 0.3, z), wheel(-0.86, z - 0.75), wheel(0.86, z - 0.75), wheel(-0.86, z + 0.75), wheel(0.86, z + 0.75), B(2.5, 0.12, 0.3, 0, 0.75, z)];
+  // A passenger coach, 8.4 long: a body on two bogies, a band of windows split by pillars, doors at each end,
+  // a pale stripe under the windows, a curved grey roof with vents, and gangways to the next coach.
+  const L = 8.4, bodyY = 1.15, bodyH = 2.6;
+  const pillars = []; for (let z = -2.6; z <= 2.61; z += 1.04) pillars.push(B(2.9, 0.86, 0.22, 0, bodyY + 1.42, z));
+  const coach = {
+    paint: mergeGeometries([B(2.8, bodyH, L, 0, bodyY, 0), ...pillars]),
+    trim: mergeGeometries([roof(2.8, L - 0.1, bodyY + bodyH), B(2.86, 0.14, L - 0.2, 0, bodyY + 1.12, 0), B(2.88, 1.95, 0.85, 0, bodyY + 0.2, -3.45), B(2.88, 1.95, 0.85, 0, bodyY + 0.2, 3.45), B(0.7, 0.18, 1.2, 0, bodyY + bodyH + 0.42, -1.6), B(0.7, 0.18, 1.2, 0, bodyY + bodyH + 0.42, 1.6)]),
+    dark: mergeGeometries([B(2.86, 0.86, 5.9, 0, bodyY + 1.42, 0), B(0.06, 1.7, 0.06, 1.445, bodyY + 0.3, -3.45), B(0.06, 1.7, 0.06, -1.445, bodyY + 0.3, -3.45), B(0.06, 1.7, 0.06, 1.445, bodyY + 0.3, 3.45), B(0.06, 1.7, 0.06, -1.445, bodyY + 0.3, 3.45),
+      B(2.2, 0.5, L - 2, 0, 0.75, 0), B(1.9, 2.3, 0.5, 0, bodyY + 0.1, -L / 2 - 0.2), B(1.9, 2.3, 0.5, 0, bodyY + 0.1, L / 2 + 0.2), ...bogie(-2.9), ...bogie(2.9)]),
+    lamp: mergeGeometries([tint(B(0.3, 0.22, 0.06, -1.0, bodyY + 0.35, -L / 2 - 0.03), 0xd8202a), tint(B(0.3, 0.22, 0.06, 1.0, bodyY + 0.35, -L / 2 - 0.03), 0xd8202a)]),
+  };
+  // A locomotive, 9.6 long: a long body with grilles and a raked cab nose (big windscreen, yellow warning panel,
+  // headlamps), a pantograph on the roof, three-axle bogies and a buffer beam with buffers.
+  const nose = new THREE.BoxGeometry(2.9, 1.25, 1.5).translate(0, 0.62, 0);
+  const pos = nose.attributes.position; for (let i = 0; i < pos.count; i++) if (pos.getY(i) > 1 && pos.getZ(i) > 0) pos.setZ(i, pos.getZ(i) - 0.9);   // rake the top edge back
+  nose.computeVertexNormals(); nose.translate(0, bodyY + 1.55, 4.0);
+  const wind = new THREE.BoxGeometry(2.5, 0.95, 0.06).rotateX(-0.62).translate(0, bodyY + 2.2, 4.38);
+  const loco = {
+    paint: mergeGeometries([B(2.9, 2.85, 7.6, 0, bodyY, -0.6), B(2.9, 1.55, 1.6, 0, bodyY, 4.0), nose]),
+    trim: mergeGeometries([roof(2.9, 7.4, bodyY + 2.85, -0.6), B(2.96, 0.14, 9.1, 0, bodyY + 1.05, -0.2), B(1.4, 0.3, 2.2, 0, bodyY + 3.25, -2.6),
+      B(0.08, 0.08, 2.2, 0, bodyY + 3.9, -0.9), B(0.08, 1.0, 0.08, 0, bodyY + 3.2, -0.2).rotateX(0), B(1.6, 0.06, 0.12, 0, bodyY + 3.95, -0.9)]),
+    dark: mergeGeometries([wind, B(2.96, 0.7, 0.9, 0, bodyY + 1.85, 2.75), ...[-3.4, -2.2, -1.0, 0.2, 1.4].map(z => B(2.96, 1.2, 0.8, 0, bodyY + 0.75, z)),
+      B(2.3, 0.6, 8.8, 0, 0.7, -0.1), B(2.7, 0.5, 0.3, 0, 0.9, 4.85), B(0.3, 0.3, 0.4, -0.95, 1.0, 5.15), B(0.3, 0.3, 0.4, 0.95, 1.0, 5.15),
+      ...[-3.3, 2.6].flatMap(z => [B(2.3, 0.55, 3.1, 0, 0.3, z), ...[-1.1, 0, 1.1].flatMap(o => [wheel(-0.86, z + o), wheel(0.86, z + o)])])]),
+    lamp: mergeGeometries([tint(B(2.92, 0.62, 0.08, 0, bodyY + 0.62, 4.82), 0xf2c230), tint(B(0.42, 0.26, 0.1, -0.95, bodyY + 0.95, 4.86), 0xfff4d8), tint(B(0.42, 0.26, 0.1, 0.95, bodyY + 0.95, 4.86), 0xfff4d8), tint(B(0.5, 0.22, 0.1, 0, bodyY + 2.82, 4.5), 0xfff4d8)]),
+  };
+  return (TRAINS = { coach, loco });
+}
 /** Build the whole town. Returns the group to mount, the plan and the fixed labels. */
 // The mainline railway: ballast, sleepers and a double track past the M0 (laid north to south while it is
 // being built), the platform beside Eden Keleti, trains that stop there, and barriers at the level crossing.
@@ -1317,9 +1355,16 @@ function railway() {
   labelsStatic.push({ get text() { const r = transit?.rail || {}; return r.stage === 'open' ? `Eden Keleti · ${r.trains_today || 0} trains today${r.delayed_today ? ` · ${r.delayed_today} late` : ''}` : `Railway · ${Math.round((r.built_pct || 0) * 100)}% built`; }, cls: 'land', x: R.x, y: 16, z: R.platZ - 40, r: 800 });
   if (!open) return;
   // Two trains, one each way, a locomotive and five coaches; each slows into the platform, waits, and pulls out.
-  const CARS = 6, train = new THREE.InstancedMesh(new THREE.BoxGeometry(2.8, 3, 8.4), new THREE.MeshStandardMaterial({ roughness: 0.6 }), CARS * 2), tint = new THREE.Color();
-  for (let k = 0; k < 2; k++) for (let j = 0; j < CARS; j++) train.setColorAt(k * CARS + j, tint.setHex(j === 0 ? 0xc0392b : k ? 0x2e6da4 : 0x2e8a57));
-  train.castShadow = true; city.add(train);
+  const CARS = 6, TG = trainGeo(), tint = new THREE.Color();
+  const mats = { paint: new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.15 }), trim: flat(0xd6d9dd), dark: flat(0x22262c, { roughness: 0.5 }), lamp: new THREE.MeshBasicMaterial({ vertexColors: true }) };
+  const fleet = {};
+  for (const kind of ['loco', 'coach']) {
+    const n = kind === 'loco' ? 2 : 2 * (CARS - 1);
+    fleet[kind] = Object.keys(mats).map(part => { const m = new THREE.InstancedMesh(TG[kind][part], mats[part], n); m.castShadow = part !== 'lamp'; city.add(m); return m; });
+    for (let i = 0; i < n; i++) fleet[kind][0].setColorAt(i, tint.setHex(kind === 'loco' ? 0xb8322a : (i < CARS - 1 ? 0x2e7d52 : 0x2a5f99)));
+  }
+  const rot = [new THREE.Quaternion(), new THREE.Quaternion().setFromAxisAngle(up, Math.PI)];
+  const place = (kind, i, x, z, k) => { m4.compose(v3.set(x, gy(x, z) + 1.1, z), rot[k], s3.set(1, 1, 1)); for (const m of fleet[kind]) m.setMatrixAt(i, m4); };
   const where = (t, k) => {   // position of the head of train k at time t
     const p = ((t / 80 + k * 0.5) % 1 + 1) % 1, dir = k ? -1 : 1, from = k ? R.z1 : R.z0, to = k ? R.z0 : R.z1, stop = R.platZ + dir * 22;
     const ease = u => u * u * (3 - 2 * u);
@@ -1339,10 +1384,11 @@ function railway() {
     let near = false;
     for (let k = 0; k < 2; k++) {
       const { z, dir } = where(t, k), tx = k ? R.x + 2.2 : R.x - 2.2;
-      for (let j = 0; j < CARS; j++) { const cz = z - dir * j * 9; train.setMatrixAt(k * CARS + j, m4.compose(v3.set(tx, gy(tx, cz) + 2.5, cz), q4.identity(), s3.set(1, j === 0 ? 1.15 : 1, 1))); }
+      place('loco', k, tx, z, k);
+      for (let j = 1; j < CARS; j++) place('coach', k * (CARS - 1) + j - 1, tx, z - dir * (j * 9 + 0.6), k);
       if (Math.abs(z - R.crossZ) < 45 || Math.abs(z - dir * CARS * 9 - R.crossZ) < 30) near = true;
     }
-    train.instanceMatrix.needsUpdate = true;
+    for (const kind in fleet) for (const m of fleet[kind]) m.instanceMatrix.needsUpdate = true;
     for (const g of arms) g.rotation.x = THREE.MathUtils.lerp(g.rotation.x, near ? 0 : (g.position.z < R.crossZ ? 1.35 : -1.35), 0.08);
   });
 }
