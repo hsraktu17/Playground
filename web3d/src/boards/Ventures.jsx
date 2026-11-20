@@ -118,6 +118,26 @@ export function VentureDetail({ v }) {
   );
 }
 
+const DREAM = { open: '#8fd3a8', building: '#e6c846', 'thinking it over': '#c9a3ff', declined: '#ff9f6b', dropped: '#9aa3b5', abandoned: '#ff7b7b', merged: '#9aa3b5' };
+
+/** The unusual businesses residents daydream up with their own minds, and what became of each. */
+function Dreams({ d, onPick }) {
+  const list = d?.list || [];
+  return (
+    <Card title={`💭 Daydreams · ${list.length}`} className="scroll dreams" right={d && <span className="dim">next in {Math.ceil(n(d.next_in_days))} days</span>}>
+      {list.length === 0 && <Line dim>Nobody has dreamed anything unusual yet. About once a month a well-off, open-minded resident pictures a business Eden has never seen.</Line>}
+      {list.map((x, i) => (
+        <div key={i} className={'dream' + (x.venture != null ? ' pick' : '')} onClick={() => x.venture != null && onPick(x.venture)}>
+          <div><b>{x.name}</b> <small style={{ color: DREAM[x.status] || '#9aa3b5' }}>{x.status}</small> <small className="dim">{yr(x.year)}</small></div>
+          <div className="dim"><Who name={x.who} /> · {x.what}</div>
+          {x.why && <div className="why">“{x.why}”</div>}
+          {x.note && <div className="dim small">{x.note}</div>}
+        </div>
+      ))}
+    </Card>
+  );
+}
+
 export function Ventures() {
   const d = useApi('/ventures', 8000);
   const [sel, setSel] = useState(null), [showAll, setShowAll] = useState(false);
@@ -163,7 +183,10 @@ export function Ventures() {
           </Card>
         </div>
         <Card title="Venture" className="scroll"><VentureDetail v={cur} key={cur?.id} /></Card>
-        <div className="board-side"><KindFeed kinds={VENTURE} title="Ventures feed" /></div>
+        <div className="board-side">
+          <Dreams d={d.dreams} onPick={setSel} />
+          <KindFeed kinds={VENTURE} title="Ventures feed" />
+        </div>
       </div>
     </div>
   );

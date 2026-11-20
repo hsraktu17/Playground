@@ -8,7 +8,7 @@ const GOLD = 0xffd75a;
 const FOV_K = 0.77; // how much of the distance the 42° camera sees top to bottom
 
 /** The town, its light, the two cameras (3D orbit, 2D plan) and everything that moves. */
-export default function Scene({ places, transit, mode, sky, overlay, selected, onSelect, onHover, labelsEl, who, follow, onPerson, story }) {
+export default function Scene({ places, transit, mode, sky, overlay, selected, onSelect, onHover, labelsEl, who, follow, onPerson, onBoard, story }) {
   const { gl, scene, set, size } = useThree();
 
   // The town is rebuilt only when it really changes; people moving about just updates it.
@@ -101,6 +101,15 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
       }
       return null;
     };
+    // Vehicles and stations: click one to ride.
+    const boarding = e => {
+      const r = el.getBoundingClientRect();
+      mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      ray.setFromCamera(mouse, rig.mode === '3d' ? rig.persp : rig.ortho);
+      const hit = ray.intersectObjects(city.plan.boardables || [], true)[0];
+      let o = hit?.object; while (o && !o.userData.board) o = o.parent;
+      return o ? { ...o.userData.board, station: o.userData.stationName } : null;
+    };
     // People are small, so a click anywhere near one counts.
     const person = e => {
       const r = el.getBoundingClientRect(), cam = rig.mode === '3d' ? rig.persp : rig.ortho;
@@ -119,7 +128,9 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
     const onUp = e => {
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) {
         const w = person(e);
+        const b = !w && boarding(e);
         if (w) onPerson(w.id);
+        else if (b && onBoard) onBoard(b);
         else { const id = pick(e); if (id != null) onSelect(id); }
       }
       down = null;
@@ -130,6 +141,8 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
       last = now;
       const w = person(e);
       if (w) { el.style.cursor = 'pointer'; return onHover({ x: e.clientX, y: e.clientY, text: `${w.a.name} · ${doing(w)}` }); }
+      const b = boarding(e);
+      if (b) { el.style.cursor = 'pointer'; return onHover({ x: e.clientX, y: e.clientY, text: `${b.station ? b.station + ' · ' + (b.line || '') : b.what || b.kind} · click to ride` }); }
       const lot = city.plan.lots.find(l => l.p.id === pick(e));
       el.style.cursor = lot ? 'pointer' : '';
       onHover(lot ? { x: e.clientX, y: e.clientY, text: `${lot.p.name} · ${ROLE_TAG[lot.p.role] || lot.p.role}${(lot.p.here || []).length ? ' · ●' + lot.p.here.length : ''}` } : null);
@@ -145,7 +158,7 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerleave', onLeave);
     };
-  }, [gl, rig, city, onSelect, onHover, onPerson]);
+  }, [gl, rig, city, onSelect, onHover, onPerson, onBoard]);
 
   // The selected plot: fly to it, frame it in gold.
   const lot = useMemo(() => city.plan.lots.find(l => l.p.id === selected), [city, selected]);

@@ -10,6 +10,7 @@ import { Timeline } from './ui/Timeline.jsx';
 import { Love, Civic, Economy, Family, Calendar, Bank, Politics, Stocks, Transit } from './boards/Boards.jsx';
 import { People, Person } from './boards/People.jsx';
 import { Inside } from './boards/Inside.jsx';
+import { Vehicle } from './boards/Vehicle.jsx';
 import { Wealth } from './boards/Wealth.jsx';
 import { Ventures } from './boards/Ventures.jsx';
 import { Election } from './boards/Election.jsx';
@@ -115,6 +116,7 @@ export default function App() {
 
   const go = useCallback(view => setStack([{ view }]), []);
   const push = useCallback(r => setStack(s => [...s.slice(-12), r]), []);
+  const rideIt = useCallback(b => push({ view: 'vehicle', kind: b.kind, line: b.line }), [push]);
   const back = useCallback(() => setStack(s => (s.length > 1 ? s.slice(0, -1) : [{ view: 'city' }])), []);
   const say = useCallback(text => { setFlash(text); setTimeout(() => setFlash(f => (f === text ? null : f)), 3500); }, []);
   const act = useCallback((path, body, ok) => {
@@ -127,9 +129,11 @@ export default function App() {
     byId: new Map(agents.map(a => [a.id, a])),
     openPerson: id => { setFocus(id); push({ view: 'person', id }); },
     openPlace: id => push({ view: 'place', id }),
+    transit,
+    board: (kind, line) => push({ view: 'vehicle', kind, line }),
     showOnMap: id => { setStack([{ view: 'city' }]); setWho(null); setSelected(id); },
     findPerson: id => { setStack([{ view: 'city' }]); setSelected(null); setWho(id); setFollow(true); },
-  }), [agents, places, status, showDead, focus, go, act, push]);
+  }), [agents, places, status, showDead, focus, go, act, push, transit]);
 
   // The terminal's keys work here too.
   useEffect(() => {
@@ -169,7 +173,7 @@ export default function App() {
       <div className="stage" style={{ visibility: city ? 'visible' : 'hidden' }}>
         <Canvas shadows={{ type: THREE.PCFSoftShadowMap }} dpr={[1, 2]} gl={{ antialias: true }} frameloop={city ? 'always' : 'never'}>
           {ready && (
-            <Scene places={places} transit={shownTransit} mode={mode} sky={sky} overlay={overlay} selected={selected} onSelect={pickPlace} onHover={setTip} labelsEl={labels} who={who} follow={follow} onPerson={pickPerson} story={story} />
+            <Scene places={places} transit={shownTransit} mode={mode} sky={sky} overlay={overlay} selected={selected} onSelect={pickPlace} onHover={setTip} labelsEl={labels} who={who} follow={follow} onPerson={pickPerson} onBoard={rideIt} story={story} />
           )}
         </Canvas>
       </div>
@@ -190,7 +194,7 @@ export default function App() {
         </>
       ) : (
         <main className="page">
-          {route.view === 'person' ? <Person id={route.id} key={route.id} /> : route.view === 'place' ? <Inside id={route.id} key={route.id} /> : Page ? <Page /> : null}
+          {route.view === 'person' ? <Person id={route.id} key={route.id} /> : route.view === 'place' ? <Inside id={route.id} key={route.id} /> : route.view === 'vehicle' ? <Vehicle kind={route.kind} line={route.line} key={route.kind + route.line} /> : Page ? <Page /> : null}
         </main>
       )}
       {flash && <div id="flash" className="panel">{flash}</div>}

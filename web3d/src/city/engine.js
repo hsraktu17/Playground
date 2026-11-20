@@ -228,7 +228,7 @@ function build() {
   if (city) city.traverse(o => { o.geometry?.dispose?.(); });
   movers.length = 0; labelsStatic.length = 0; flames.clear(); crowd = heads = null; crowdCap = 0; net = null; happenings.length = 0;
   city = new THREE.Group();
-  P = planTown(places, { RW, QUAY, ELEV, DISTRICT, BRIDGES, districtOf });
+  P = planTown(places, { RW, QUAY, ELEV, DISTRICT, BRIDGES, districtOf }); P.boardables = [];
   terrace();
   const add = (m, cast = true, recv = true) => { m.castShadow = cast; m.receiveShadow = recv; city.add(m); return m; };
   const box = (w, h, d, color, x, y, z, parent, extra) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), flat(color, extra)); m.position.set(x, y + h / 2, z); m.castShadow = m.receiveShadow = true; (parent || city).add(m); return m; };
@@ -368,6 +368,7 @@ function build() {
     if (P.park) labelsStatic.push({ text: 'Business Park', cls: 'land', x: (P.park.x0 + P.park.x1) / 2, y: 14, z: P.park.z0 - 8, r: 700 });
   }
   railway();
+  stations();
   signals();
   if (P.plaza) {
     const s = P.plaza, cx = s.x, cz = s.z, py = s.y;
@@ -426,7 +427,7 @@ function build() {
   // Yellow trams on the Pest embankment, buses on the avenues, boats on the river.
   for (let k = 0; k < 3; k++) {
     const t = new THREE.Group(); for (let j = 0; j < 3; j++) box(2.6, 3, 8.4, 0xf2c41c, 0, 0.5, j * 9, t); box(1.6, 0.5, 26, 0xf7f3e6, 0, 3.5, 9, t);
-    t.position.x = RW + 4; city.add(t);
+    t.position.x = RW + 4; city.add(t); t.userData.board = { kind: 'tram', line: (transit?.lines || []).find(l => l.kind === 'tram' && l.stage === 'open')?.id, what: 'Tram on the Pest embankment' }; if (t.userData.board.line) P.boardables.push(t);
     movers.push(time => { const L = P.z1 + 30, u = ((time * 14 + k * L * 2 / 3) % (2 * L)); t.position.z = u < L ? u : 2 * L - u; });
   }
   // Buses, once the town runs a service: blue ones, each working one cross-town road from end to end over its bridge,
@@ -447,7 +448,7 @@ function build() {
       }
     }
     for (let k = 0; k < buses; k++) {
-      const a = P.avenues[k % P.avenues.length], bus = makeBus(); city.add(bus);
+      const a = P.avenues[k % P.avenues.length], bus = makeBus(); city.add(bus); bus.userData.board = { kind: 'bus', what: `Bus over ${a.name}` }; P.boardables.push(bus);
       movers.push(time => {
         // Out and back; the sine slows the bus to a halt at every stop and lets it pull away again.
         const t = (time * 9 + hash(k, 77) * run * 2) % (2 * run), east = t < run, d = east ? t : t - run;
@@ -476,6 +477,8 @@ function build() {
   const fleet = ['cruise', 'ferry', 'barge', 'ferry', 'launch', 'cruise'];
   fleet.forEach((kind, k) => {
     const boat = makeBoat(kind); boat.scale.setScalar(0.85); city.add(boat);
+    const fl = (transit?.lines || []).find(l => l.kind === 'ferry' && l.stage === 'open');
+    if (kind === 'ferry' && fl) { boat.userData.board = { kind: 'ferry', line: fl.id, what: `${fl.id} Danube ferry` }; P.boardables.push(boat); }
     movers.push(time => {
       const u = time * 6 + k * lap / fleet.length, [x, z] = course(u), [x2, z2] = course(u + 1.5);   // all at one speed, so nobody runs anybody down
       boat.position.set(x, -1.6 + Math.sin(time * 1.3 + k) * 0.07, z);
@@ -1360,7 +1363,7 @@ function railway() {
   const fleet = {};
   for (const kind of ['loco', 'coach']) {
     const n = kind === 'loco' ? 2 : 2 * (CARS - 1);
-    fleet[kind] = Object.keys(mats).map(part => { const m = new THREE.InstancedMesh(TG[kind][part], mats[part], n); m.castShadow = part !== 'lamp'; city.add(m); return m; });
+    fleet[kind] = Object.keys(mats).map(part => { const m = new THREE.InstancedMesh(TG[kind][part], mats[part], n); m.castShadow = part !== 'lamp'; city.add(m); if (part === 'paint') { m.userData.board = { kind: 'train', what: 'Mainline train' }; P.boardables.push(m); } return m; });
     for (let i = 0; i < n; i++) fleet[kind][0].setColorAt(i, tint.setHex(kind === 'loco' ? 0xb8322a : (i < CARS - 1 ? 0x2e7d52 : 0x2a5f99)));
   }
   const rot = [new THREE.Quaternion(), new THREE.Quaternion().setFromAxisAngle(up, Math.PI)];
@@ -1391,6 +1394,132 @@ function railway() {
     for (const kind in fleet) for (const m of fleet[kind]) m.instanceMatrix.needsUpdate = true;
     for (const g of arms) g.rotation.x = THREE.MathUtils.lerp(g.rotation.x, near ? 0 : (g.position.z < R.crossZ ? 1.35 : -1.35), 0.08);
   });
+}
+
+// Stations: every stop of every metro, tram, HÉV and ferry line, where it stands in this town. Metro stops are
+// stairwells under a glass canopy with the line badges on a tall pole; tram and HÉV stops are platforms with
+// shelters; ferry stops are pontoons off the quay. Lines still being dug get site hoardings round their entrances.
+const LINE_HEX = { yellow: 0xf2c230, red: 0xd23a2a, blue: 0x2e6da4, green: 0x3c9646, cyan: 0x1fa8c8, purple: 0x7a4ab0, orange: 0xe8842a, brown: 0x8a5a3a, pink: 0xe65a8c };
+const lineHex = l => LINE_HEX[l.color] ?? (0x404040 + Math.floor(hash(l.id.length * 31 + l.id.charCodeAt(0), 5) * 0xbfbfbf));
+const BADGES = new Map();
+function badge(text, hex, wide = 1) {   // a lit sign face: white letters on the line's colour
+  const k = text + hex + wide; if (BADGES.has(k)) return BADGES.get(k);
+  const cv = document.createElement('canvas'); cv.width = 128 * wide; cv.height = 128; const x = cv.getContext('2d');
+  x.fillStyle = '#' + hex.toString(16).padStart(6, '0'); x.beginPath(); x.roundRect?.(4, 4, cv.width - 8, 120, 22); if (!x.roundRect) x.rect(4, 4, cv.width - 8, 120); x.fill();
+  x.fillStyle = hex === 0xf2c230 ? '#1a1a1a' : '#ffffff'; x.font = `bold ${text.length > 3 ? 54 : 78}px system-ui, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, cv.width / 2, 68);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  const m = new THREE.MeshBasicMaterial({ map: t, toneMapped: false }); BADGES.set(k, m); return m;
+}
+const STN_GLASS = new THREE.MeshStandardMaterial({ color: 0x9fc8e0, roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.45 });
+function stationSpot(name) {
+  const q = RW + QUAY, pl = P.plaza || { x: (q + P.xe) / 2, z: P.z1 * 0.4, w: 60 }, zS = P.z1;
+  const dist = n => { const d = P.districts.find(d => d.name === n); return d && [(d.x0 + d.x1) / 2, (d.z0 + d.z1) / 2]; };
+  const lot = re => { const l = P.lots.find(l => re.test(l.p.name)); return l && [l.x + l.w / 2 + 4, l.z + l.d / 2 + 4]; };
+  const bridge = n => P.avenues.find(a => a.name === n)?.z;
+  const park = dist('CITY PARK') || [P.xe - 20, pl.z + 200], along = f => [lerp(pl.x, park[0], f), lerp(pl.z, park[1], f)];
+  const pest = (P.xe + q) / 2, margit = bridge('Margaret Bridge') ?? zS * 0.3, szab = bridge('Liberty Bridge') ?? zS * 0.85;
+  const T = {
+    "Founders' Square": [pl.x - pl.w * 0.32, pl.z, true], 'Andrássy Avenue': along(0.25), Opera: along(0.45), Oktogon: along(0.65), "Heroes' Square": along(0.86), 'City Park': park,
+    'Castle Hill': dist('CASTLE HILL'), 'Batthyány Square': [-q - 9, pl.z - 34], 'Kossuth Square': [q + 10, pl.z - 70], Astoria: [pl.x + 40, pl.z + 42], Keleti: lot(/Keleti/) || (P.rail && [P.rail.x + 14, P.rail.platZ]),
+    'Margaret Bridge': [q + 10, margit + 14], 'Jászai Mari Square': [q + 44, margit - 16], 'Blaha Lujza Square': [pl.x + 62, pl.z + 76], Corvin: [pl.x + 12, lerp(pl.z, zS, 0.45)], 'Petőfi Bridge': [q + 10, (bridge('Petőfi Bridge') ?? zS - 30) + 14],
+    'Újpest': [pest + 10, 28], 'Lehel Market': [pest + 24, pl.z * 0.55], 'Kálvin Square': [pl.x - 34, lerp(pl.z, zS, 0.3)], 'Kőbánya': [P.xe - 14, lerp(pl.z, zS, 0.72)],
+    'Óbuda': dist('ÓBUDA WORKS'), 'Old Mill Workshop': lot(/Old Mill/), 'Eden Airport': lot(/Eden Airport/) || (P.airfield && [P.airfield.x0 - 8, (P.airfield.z0 + P.airfield.z1) / 2]),
+    'Buda Villas': dist('BUDA VILLAS'), 'Gellért Hill': P.gellert ? [P.gellert.x + 30, P.gellert.z - 40] : [-q - 30, zS - 20], 'Liberty Bridge': [-q - 9, szab + 14], 'Fővám Square': [q + 10, szab - 16],
+    'Vigadó Square': [q + 10, pl.z + 20], 'Rómaifürdő': [-q - 20, 30], 'Margaret Island': P.isle ? [0, (P.isle.z0 + P.isle.z1) / 2, true] : [0, 200, true], Csepel: [-q - 20, zS * 0.8],
+  };
+  const t = T[name];
+  if (t) return t;
+  const h = hash(name.length * 977 + name.charCodeAt(0) * 13, name.charCodeAt(name.length - 1));   // a stop this map does not know yet: somewhere in Pest
+  return [lerp(q + 20, P.xe - 10, h), lerp(30, zS - 30, hash(h * 1e6, 3))];
+}
+const FERRY_Z = name => ({ 'Rómaifürdő': 40, 'Batthyány Square': (P.plaza?.z ?? P.z1 * 0.4) - 34, 'Vigadó Square': (P.plaza?.z ?? P.z1 * 0.4) + 20, 'Fővám Square': (P.avenues.find(a => a.name === 'Liberty Bridge')?.z ?? P.z1 * 0.85) - 22, Csepel: P.z1 * 0.8 }[name]);
+const FERRY_SIDE = name => ({ 'Rómaifürdő': -1, 'Batthyány Square': -1, Csepel: -1 }[name] ?? 1);
+function snapToStreet(x, z) {   // onto the pavement of the nearest street, facing along it
+  let best = null, bd = 70;
+  for (const r of P.roads) {
+    if (r.kind === 'highway') continue;
+    const dx = r.bx - r.ax, dz = r.bz - r.az, L2 = dx * dx + dz * dz || 1, u = clamp(((x - r.ax) * dx + (z - r.az) * dz) / L2, 0, 1);
+    const px = r.ax + dx * u, pz = r.az + dz * u, d = Math.hypot(x - px, z - pz);
+    if (d < bd) { bd = d; best = { r, px, pz, d }; }
+  }
+  if (!best) return { x, z, rot: 0 };
+  const { r, px, pz } = best, L = Math.hypot(r.bx - r.ax, r.bz - r.az) || 1, ux = (r.bx - r.ax) / L, uz = (r.bz - r.az) / L;
+  let nx = -uz, nz = ux; if ((x - px) * nx + (z - pz) * nz < 0) { nx = -nx; nz = -nz; }
+  const off = r.w / 2 + 2.2;
+  let sx = px + nx * off, sz = pz + nz * off;
+  const q = RW + QUAY; if (Math.abs(sx) < q + 4) sx = Math.sign(sx || 1) * (q + 5);
+  return { x: sx, z: sz, rot: Math.atan2(ux, uz) };
+}
+function stations() {
+  const lines = (transit?.lines || []).filter(l => l.stage === 'open' || l.stage === 'building');
+  if (!lines.length) return;
+  const stops = new Map();   // name|water -> { name, water, lines[] }
+  for (const l of lines) for (const s of l.stations || []) {
+    const water = l.kind === 'ferry', k = s + (water ? '|w' : '|l');
+    (stops.get(k) || stops.set(k, { name: s, water, lines: [] }).get(k)).lines.push(l);
+  }
+  const part = (g, geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; g.add(m); return m; };
+  const B = (g, w, h, d, col, x, y, z, extra) => part(g, new THREE.BoxGeometry(w, h, d), typeof col === 'number' ? flat(col, extra) : col, x, y + h / 2, z);
+  const totem = (g, ls, x, z, h = 6) => {   // a pole with the big letter on top and every line's badge under it
+    B(g, 0.22, h, 0.22, 0x2a2d33, x, 0, z, { metalness: 0.5 });
+    const top = ls.find(l => l.kind === 'metro') ? 'M' : ls[0].kind === 'tram' ? 'T' : ls[0].kind === 'ferry' ? '⚓' : 'H';
+    const head = ls.length === 1 ? lineHex(ls[0]) : 0x1e3a6e;
+    const sign = B(g, 1.5, 1.5, 0.28, flat(0x22262c), x, h, z);
+    for (const s of [1, -1]) { const f = part(g, new THREE.PlaneGeometry(1.4, 1.4), badge(top, head), x, h + 0.75, z + s * 0.15); if (s < 0) f.rotation.y = Math.PI; }
+    ls.forEach((l, i) => { const y = h - 0.75 - i * 0.62; B(g, 1.2, 0.55, 0.2, flat(0x22262c), x, y, z); for (const s of [1, -1]) { const f = part(g, new THREE.PlaneGeometry(1.1, 0.5), badge(l.id, lineHex(l), 2), x, y + 0.27, z + s * 0.11); if (s < 0) f.rotation.y = Math.PI; } });
+    return sign;
+  };
+  const hoarding = (g, w, d) => { for (const [hw, hd, hx, hz] of [[w, 0.15, 0, -d / 2], [w, 0.15, 0, d / 2], [0.15, d, -w / 2, 0], [0.15, d, w / 2, 0]]) { B(g, hw, 1.3, hd, 0xe8842a, hx, 0, hz); B(g, hw * 0.98 + 0.02, 0.18, hd + 0.02, 0xf2f2f2, hx, 0.75, hz); } };
+  for (const st of stops.values()) {
+    const ls = st.lines, open = ls.some(l => l.stage === 'open'), metro = ls.some(l => l.kind === 'metro'), tram = ls.some(l => l.kind === 'tram');
+    const g = new THREE.Group(); let x, z, rot = 0, y;
+    if (st.water) {
+      const isle = st.name === 'Margaret Island' && P.isle, side = isle ? -1 : FERRY_SIDE(st.name);
+      x = isle ? P.isle.x0 - 4 : side * (RW - 4); z = isle ? (P.isle.z0 + P.isle.z1) / 2 : (FERRY_Z(st.name) ?? stationSpot(st.name)[1]); y = -1.75;
+      g.position.set(x, y, z); city.add(g);
+      B(g, 5, 0.7, 14, 0x4a5058, 0, 0, 0); B(g, 5.2, 0.12, 14.2, 0x8a6a4a, 0, 0.7, 0);                                // the pontoon
+      for (const s of [-1, 1]) { B(g, 0.06, 0.9, 14, 0xf2f2f2, s * 2.5, 0.82, 0); }
+      B(g, 3, 2.4, 3.6, 0x1fa8c8, 0, 0.82, -3.4); B(g, 3.3, 0.2, 4, 0xf2f2f2, 0, 3.22, -3.4);                           // ticket kiosk
+      const ramp = B(g, 1.6, 0.15, 8, 0x8a8a90, -side * 6, 0.9, 2); ramp.rotation.z = 0; ramp.position.y = 1.35; ramp.rotation.order = 'YXZ'; ramp.rotation.y = Math.PI / 2; ramp.rotation.x = side * 0.22;
+      totem(g, ls, side * 1.8, 5, 4.5);
+    } else {
+      const [tx, tz, fixed] = stationSpot(st.name) || [P.xe - 30, P.z1 / 2];
+      const s = fixed ? { x: tx, z: tz, rot: 0 } : snapToStreet(tx, tz); x = s.x; z = s.z; rot = s.rot; y = st.name === 'Margaret Island' ? 0.8 : st.name === "Founders' Square" && P.plaza ? P.plaza.y + 0.35 : Math.max(ground(x, z), 0);
+      g.position.set(x, y, z); g.rotation.y = rot; city.add(g);
+      if (metro) {
+        B(g, 3.4, 0.06, 6.4, 0x15171b, 0, 0.02, 0);                                                                // the stairwell going down
+        for (let k = 0; k < 9; k++) B(g, 2.6, 0.04, 0.12, 0x6a6e76, 0, 0.06, -2.8 + k * 0.62);                     // step nosings
+        for (const sx of [-1.6, 1.6]) B(g, 0.35, 1.0, 6.6, 0x9a968c, sx, 0, 0); B(g, 3.55, 1.0, 0.35, 0x9a968c, 0, 0, -3.2);   // granite parapets
+        for (const sx of [-1.45, 1.45]) B(g, 0.06, 0.06, 6.4, 0xb8bcc4, sx, 1.05, 0, { metalness: 0.7 });          // handrails
+        for (const [px, pz] of [[-1.6, -3], [1.6, -3], [-1.6, 3], [1.6, 3]]) B(g, 0.14, 3.1, 0.14, 0x3a3e46, px, 1, pz, { metalness: 0.5 });
+        part(g, new THREE.BoxGeometry(4.2, 0.12, 7.4), STN_GLASS, 0, 4.1, 0);                                      // glass canopy
+        B(g, 4.3, 0.18, 0.18, 0x3a3e46, 0, 3.98, -3.7); B(g, 4.3, 0.18, 0.18, 0x3a3e46, 0, 3.98, 3.7);
+        const ml = ls.filter(l => l.kind === 'metro');
+        for (const s of [1, -1]) { const f = part(g, new THREE.PlaneGeometry(3.4, 0.5), badge(st.name.length > 16 ? st.name.slice(0, 16) + '…' : st.name, ml.length === 1 ? lineHex(ml[0]) : 0x1e3a6e, 6), 0, 3.6, s * 3.72); if (s < 0) f.rotation.y = Math.PI; }
+        totem(g, ls, 2.6, 3.4, 6.5);
+        if (tram) { B(g, 1.6, 0.25, 9, 0xb9b2a2, -4.5, 0, 0); totem(g, ls.filter(l => l.kind === 'tram'), -4.5, -4, 3.6); }
+      } else if (tram) {
+        B(g, 2.2, 0.28, 12, 0xb9b2a2, 0, 0, 0); B(g, 0.2, 0.04, 12, 0xf2c230, 0.95, 0.28, 0);                      // raised platform, yellow edge
+        B(g, 1.8, 0.1, 4.6, 0x8a8f98, -0.3, 2.6, 0); part(g, new THREE.BoxGeometry(0.06, 2.2, 4.4), STN_GLASS, -1.1, 1.4, 0);
+        for (const [px, pz] of [[-1.1, -2.2], [-1.1, 2.2]]) B(g, 0.1, 2.6, 0.1, 0x5a6068, px, 0.28, pz);
+        B(g, 0.45, 0.1, 3.4, 0xd9a25a, -0.7, 0.75, 0);
+        totem(g, ls, 0.5, 5.4, 4);
+      } else {
+        B(g, 3.2, 0.7, 18, 0xb9aa8c, 0, 0, 0); B(g, 0.25, 0.04, 18, 0xf2f2f2, 1.45, 0.7, 0);                       // HÉV platform
+        B(g, 2.6, 0.14, 9, 0x2e6e4a, 0, 3.7, 0); for (const pz of [-4, 0, 4]) B(g, 0.16, 3, 0.16, 0x3a3e46, -0.6, 0.7, pz);
+        for (const pz of [-2, 2]) B(g, 0.45, 0.1, 2.2, 0x6e4a32, -0.8, 1.15, pz);
+        totem(g, ls, 0.9, 7.4, 4.6);
+      }
+      if (!open) hoarding(g, 6, 9);
+    }
+    const ids = ls.map(l => l.id).join(' '), first = ls.find(l => l.stage === 'open') || ls[0];
+    const kind = first.kind === 'suburban' || first.kind === 'hev' || first.kind === 'rail' ? 'hev' : first.kind;
+    g.userData.board = open ? { kind, line: first.id, station: st.name } : null;
+    g.userData.stationName = st.name;
+    if (open) P.boardables.push(g);
+    const icon = metro ? 'Ⓜ' : st.water ? '⛴' : tram ? '🚋' : '🚆';
+    labelsStatic.push({ text: `${icon} ${st.name} · ${ids}${open ? '' : ' · being dug'}`, cls: 'land stn', x, y: (y || 0) + 9, z, r: 420 });
+  }
 }
 
 // The mountains: a marked trail up each peak with today's hikers walking it, the peaks' names, and once the mayor

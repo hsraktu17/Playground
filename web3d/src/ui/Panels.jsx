@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ROLE_TAG, ROLE_COL, hash, folk, doing } from '../city/engine.js';
 import { useApi } from '../api.js';
 import { EventList, money, useWorld } from './bits.jsx';
+import { BoardButtons } from '../boards/Vehicle.jsx';
 
 /** A row of buttons of which one is on. */
 function Seg({ value, onChange, options }) {
@@ -123,6 +124,7 @@ export function Inspector({ place: p, onClose }) {
       </div>
       <div className="body">
         <button className="wide" onClick={() => w.openPlace(p.id)}>go inside →</button>
+        <BoardButtons role={p.role} />
         {p.business?.pitch && <div className="pitch">{p.business.pitch}</div>}
         <Row k="Now" v={(p.badge || '') + (p.trend > 0 ? ' ▲' : p.trend < 0 ? ' ▼' : '')} />
         <Row k="In the bank" v={p.business ? money(p.business.funds) : p.money != null ? money(p.money) : ''} />

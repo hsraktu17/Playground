@@ -357,7 +357,7 @@ async fn agents(State(app): State<App>, Query(q): Query<AgentsQ>) -> R {
                 "children": a.children.len(), "business": a.business.and_then(|b| w.businesses.get(&b)).map(|b| b.name.clone()),
                 "generation": a.generation, "heartbreaks": a.heartbreaks, "busy": a.busy, "cause_of_death": a.cause_of_death, "emotion": a.emotion, "affair": a.affair.is_some(), "karma": a.karma, "title": w.job_title(a.id),
                 "talents": w.best_talents(a.id, 3), "pregnant": a.pregnancy_known, "crisis": w.in_crisis(a.id), "satisfaction": w.job_satisfaction(a.id), "savings": w.savings_of(a.id), "debt": w.debt_of(a.id),
-                "temperament": w.temperament(a.id), "parents": a.parents, "kids": a.children,
+                "temperament": w.temperament(a.id), "commute": w.commute_json(a.id), "parents": a.parents, "kids": a.children,
             })
         })
         .collect();
@@ -857,7 +857,9 @@ async fn airport_bonds(State(app): State<App>) -> R {
 
 async fn ventures(State(app): State<App>) -> R {
     let w = app.world.lock().unwrap();
-    Json(w.ventures_json())
+    let mut v = w.ventures_json();
+    v["dreams"] = w.dreams_json();
+    Json(v)
 }
 
 #[derive(Deserialize)]

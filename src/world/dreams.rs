@@ -8,6 +8,7 @@
 use super::ventures::{Custom, VentureKind};
 use super::*;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 /// Sim days between dreams.
 const DREAM_EVERY_DAYS: f64 = 30.0;
@@ -29,15 +30,12 @@ pub struct Dreams {
 impl World {
     /// Called every tick: maybe send one resident off to daydream.
     pub(super) fn dream_tick(&mut self, jobs: &mut Vec<Job>) {
-        if self.year - self.civic.dreams.last < DREAM_EVERY_DAYS / 365.0 || self.alive_count() < DREAM_POP || self.austerity() {
+        if self.year - self.civic.dreams.last < DREAM_EVERY_DAYS / 365.0 || self.alive_count() < DREAM_POP {
             return;
         }
-        // One call, at most once a month: it takes the next free slot under the hourly cap.
-        let now = std::time::Instant::now();
-        while self.llm_window.front().map(|t| now.duration_since(*t).as_secs() > 3600).unwrap_or(false) {
-            self.llm_window.pop_front();
-        }
-        if !self.cfg.llm_enabled || self.paused || self.tokens_used >= self.cfg.token_budget || self.llm_in_flight >= self.cfg.llm_concurrency || self.llm_window.len() >= self.cfg.llm_calls_per_hour {
+        // One call at most once a sim-month: it doesn't queue behind chit-chat for the
+        // hourly cap or the concurrency limit, only the token budget can stop it.
+        if !self.cfg.llm_enabled || self.paused || self.tokens_used >= self.cfg.token_budget {
             return;
         }
         let pool: Vec<(AgentId, f64)> = self
@@ -50,7 +48,14 @@ impl World {
                 (w >= DREAM_WEALTH).then(|| (a.id, (0.2 + a.traits.openness as f64).powi(2) * w.ln() * rf(0.6, 1.4) as f64))
             })
             .collect();
-        let Some(&(who, _)) = pool.iter().max_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+        // Somebody among the likeliest few, and not whoever dreamed in the past year.
+        let recent: Vec<String> = self.civic.dreams.recent.iter().filter(|d| self.year - d.0 < 1.0).map(|d| d.1.clone()).collect();
+        let mut pool: Vec<(AgentId, f64)> = pool.into_iter().filter(|(id, _)| !recent.contains(&self.name(*id))).collect();
+        pool.sort_by(|a, b| b.1.total_cmp(&a.1));
+        if pool.is_empty() {
+            return;
+        }
+        let who = pool[rand::random_range(0..pool.len().min(8))].0;
         self.civic.dreams.last = self.year;
         jobs.push(Job::Dream(self.make_dream_job(who)));
     }
@@ -113,6 +118,14 @@ impl World {
             return;
         }
         c.what = c.what.trim_start_matches("a ").trim_start_matches("an ").to_string();
+        // Something Eden already has, or someone already dreamed: let it go.
+        let key = c.what.to_lowercase();
+        let seen = self.civic.ventures.list.iter().filter_map(|v| v.custom.as_ref()).any(|o| o.what.to_lowercase() == key || o.name == c.name)
+            || self.civic.ventures.ideas.iter().filter_map(|i| i.custom.as_ref()).any(|o| o.what.to_lowercase() == key)
+            || self.civic.dreams.recent.iter().any(|d| d.3.to_lowercase() == key || d.2 == c.name);
+        if seen {
+            return;
+        }
         c.budget = plan["budget"].as_f64().or_else(|| plan["budget"].as_str().and_then(super::ventures::parse_budget)).map(|b| b.clamp(20_000.0, 3_000_000.0));
         let loc = self.agents.get(&who).map(|a| a.location);
         let said = r.say.trim().to_string();
@@ -132,8 +145,32 @@ impl World {
         if d.len() > 30 {
             d.remove(0);
         }
-        let words = if why.is_empty() { c.what.clone() } else { format!("{} — {why}", c.what) };
+        let words = if why.is_empty() { "nothing like it exists in Eden yet".to_string() } else { why.trim_end_matches('.').to_string() };
         let feeling = (0.6 + 0.4 * r.feeling).clamp(0.5, 1.0);
         self.consider_idea_from(who, VentureKind::Custom, &words, feeling, Some(c), true);
+    }
+
+    /// Every recent daydream, newest first, with what became of it.
+    pub fn dreams_json(&self) -> serde_json::Value {
+        let vs = &self.civic.ventures;
+        let list: Vec<serde_json::Value> = self.civic.dreams.recent.iter().rev().map(|(year, who, name, what, why)| {
+            let key = what.to_lowercase();
+            let venture = vs.list.iter().find(|v| v.name == *name || v.custom.as_ref().map(|c| c.what.to_lowercase() == key).unwrap_or(false));
+            let idea = vs.ideas.iter().any(|i| i.custom.as_ref().map(|c| c.what.to_lowercase() == key || c.name == *name).unwrap_or(false));
+            let declined = vs.decisions.iter().rev().find(|d| d.1 == *who && !d.3 && d.2.to_lowercase().contains(&key.chars().take(24).collect::<String>()));
+            let (status, note) = match (venture, idea, declined) {
+                (Some(v), _, _) => {
+                    let st = if v.merged_into.is_some() { "merged".to_string() } else { serde_json::to_value(&v.stage).ok().and_then(|x| x.as_str().map(|s| s.to_lowercase())).unwrap_or_default() };
+                    let note = if st == "building" { format!("{:.0}% built", (v.spent / v.cost).min(1.0) * 100.0) } else if st == "open" { format!("${:.0} in the last 30 days", v.income_30.iter().sum::<f64>()) } else { String::new() };
+                    (st, note)
+                }
+                (None, true, _) => ("thinking it over".to_string(), String::new()),
+                (None, false, Some(d)) => ("declined".to_string(), d.4.clone()),
+                _ => ("dropped".to_string(), "never went ahead".to_string()),
+            };
+            json!({"year": year, "who": who, "name": name, "what": what, "why": why, "status": status, "note": note, "venture": venture.map(|v| v.id), "place": venture.and_then(|v| v.place)})
+        }).collect();
+        let next_in_days = ((self.civic.dreams.last + DREAM_EVERY_DAYS / 365.0 - self.year) * 365.0).max(0.0);
+        json!({"list": list, "next_in_days": next_in_days, "every_days": DREAM_EVERY_DAYS})
     }
 }

@@ -9,7 +9,7 @@ use super::*;
 
 pub(super) const VENTURE_KINDS: &[&str] = &[
     "venture_opened", "venture_hired", "venture_progress", "venture_stalled", "venture_rescued", "venture_rescaled", "venture_revived", "venture_renamed", "venture_quit", "venture_abandoned", "ventures_regrouped",
-    "idea_considered", "idea_accepted", "idea_declined", "whisper_refused", "land_bought", "land_opened", "land_granted", "land_short", "hire_policy", "perks_chosen", "perks_changed", "staff_bonus", "staff_perk", "staff_holiday",
+    "dream", "idea_considered", "idea_accepted", "idea_declined", "whisper_refused", "land_bought", "land_opened", "land_granted", "land_short", "hire_policy", "perks_chosen", "perks_changed", "staff_bonus", "staff_perk", "staff_holiday",
     "tech_launch", "tech_sale", "tech_sales", "tech_support", "tech_hired", "investor_arrived", "investor_stake", "stake_petition", "stake_approved", "stake_refused", "growth_royalty", "young_grant", "tycoon_arrived",
     "tenants_moved_in", "airport_buyout", "airport_merged", "tech_takeover", "tech_takeover_blocked", "esop_grant", "esop_buyback", "esop_cashout", "share_buyback", "airport_bonds_issued", "airport_bond_bought", "airport_bond_interest", "airport_bond_missed", "airport_bonds_repaid", "airport_bond", "airport_bond_done", "police_resigned", "tech_plan", "tech_feature", "tech_fix", "tech_milestone",
 ];

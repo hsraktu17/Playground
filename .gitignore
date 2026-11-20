@@ -5,3 +5,8 @@ target/
 .brain-cwd/
 node_modules/
 dist/
+
+# Secrets (Neon DATABASE_URL)
+.env
+.env.*
+.neon

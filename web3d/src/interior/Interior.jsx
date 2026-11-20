@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { planFor, buildFloor, STOREY } from './plans.js';
 import { makePerson, poseFor, wants } from './people.js';
+import { makeScenery } from './vehicles.js';
 import { useWorld } from '../ui/bits.jsx';
 
 const hash = (id, k) => { let h = (id * 2654435761 + k * 40503) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; return (h % 10000) / 10000; };
@@ -32,7 +33,8 @@ function assign(people, floors, role, staffRank, plan) {
     const uses = wants(a, role), rank = staffRank.get(a.id);
     // Which floors to try first: bosses up top, residents on their own floor, visitors on the ground.
     let pref;
-    if (role === 'home' || role === 'hotel') pref = [Math.floor(hash(a.id, 3) * floors.length)];
+    if (plan.vehicle) pref = [uses[0] === 'drive' ? 0 : Math.floor(hash(a.id, 5) * floors.length)];
+    else if (role === 'home' || role === 'hotel') pref = [Math.floor(hash(a.id, 3) * floors.length)];
     else if (rank != null && rank >= 4) pref = [top];
     else if (a.works_here) pref = [Math.floor(hash(a.id, 4) * floors.length)];
     else pref = [0];
@@ -55,9 +57,9 @@ function assign(people, floors, role, staffRank, plan) {
 }
 
 /** Walk inside a building: every floor furnished for what it is, everyone here at their place, doing their thing. */
-export default function Interior({ d, role }) {
+export default function Interior({ d, role, stops }) {
   const w = useWorld();
-  const host = useRef(null), labels = useRef(null), st = useRef(null);
+  const host = useRef(null), labels = useRef(null), st = useRef(null), ride = useRef(null);
   const [floor, setFloor] = useState(0), [hover, setHover] = useState(null), [counts, setCounts] = useState([]);
   const plan = useMemo(() => planFor(role, d), [d.id, role]);   // fixed per place: floors don't jump as people come and go
   const hour = d.hour ?? 12, night = hour < 6.5 || hour > 19.5;
@@ -70,7 +72,8 @@ export default function Interior({ d, role }) {
     el.appendChild(R.domElement);
     const scene = new THREE.Scene(); scene.background = new THREE.Color(0xbfd8ec); scene.fog = new THREE.Fog(0xbfd8ec, 80, 200);
     const cam = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
-    const span = Math.max(plan.W, plan.D); cam.position.set(span * 0.55, span * 0.75, span * 0.85);
+    const span = Math.max(plan.W, plan.D), yOf = fi => (plan.vehicle ? 0 : fi * STOREY);
+    if (plan.vehicle) cam.position.set(Math.max(6, plan.W * 1.6), 6.5, plan.D * 0.45); else cam.position.set(span * 0.55, span * 0.75, span * 0.85);
     const ctl = new OrbitControls(cam, R.domElement); Object.assign(ctl, { enableDamping: true, maxPolarAngle: Math.PI * 0.47, minDistance: 4, maxDistance: span * 2.4, target: new THREE.Vector3(0, 0, 0) });
     const hemi = new THREE.HemisphereLight(0xffffff, 0x8a7a60, 1.0); scene.add(hemi);
     const sun = new THREE.DirectionalLight(0xfff2dc, 1.6); sun.position.set(span * 0.4, span * 1.2, span * 0.6); sun.castShadow = true;
@@ -78,23 +81,31 @@ export default function Interior({ d, role }) {
     scene.add(sun, sun.target);
     // The street outside.
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x6a8a5a, roughness: 1 })); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.26; ground.receiveShadow = true; scene.add(ground);
-    const floors = plan.floors.map((f, fi) => { const b = buildFloor(plan, f, fi, false); bake(b.group); b.group.position.y = fi * STOREY; scene.add(b.group); return { ...b, name: f.name, people: new Map() }; });
+    const floors = plan.floors.map((f, fi) => { const b = buildFloor(plan, f, fi, false); bake(b.group); b.group.position.y = yOf(fi); scene.add(b.group); return { ...b, name: f.name, people: new Map() }; });
+    // A vehicle: the world outside slides past and the stops come and go.
+    const sc = plan.vehicle ? makeScenery(plan, stops || []) : null;
+    if (sc) { scene.add(sc.group); ground.position.y = sc.groundY - 0.02; ground.material.color.set(sc.groundCol); ground.userData.col = sc.groundCol; }
     const ray = new THREE.Raycaster(), mouse = new THREE.Vector2();
-    const s = st.current = { R, scene, cam, ctl, sun, hemi, ground, floors, cur: 0, people: new Map(), ray, mouse, t0: performance.now(), aim: 0 };
+    const s = st.current = { R, scene, cam, ctl, sun, hemi, ground, floors, cur: 0, people: new Map(), ray, mouse, t0: performance.now(), aim: 0, sc };
+    let said = '';
     const resize = () => { const r = el.getBoundingClientRect(); R.setSize(r.width, r.height); cam.aspect = r.width / Math.max(1, r.height); cam.updateProjectionMatrix(); };
     resize(); const ro = new ResizeObserver(resize); ro.observe(el);
     const v = new THREE.Vector3(), dir = new THREE.Vector3();
     let raf;
     const loop = () => {
       raf = requestAnimationFrame(loop);
-      const t = (performance.now() - s.t0) / 1000, cur = s.cur, y = cur * STOREY;
+      const t = (performance.now() - s.t0) / 1000, cur = s.cur, y = yOf(cur);
+      if (sc) {
+        const j = sc.update(t), text = j.stopped ? `stopped at ${j.next || 'the stop'} · doors open` : j.next ? `next stop: ${j.next} · ${Math.round(j.eta)} s · ${Math.round(j.speed * 3.6)} km/h` : `${Math.round(j.speed * 3.6)} km/h`;
+        if (text !== said && ride.current) { said = text; ride.current.textContent = text; }
+      }
       // Glide up or down to the floor being shown.
       const dy = (y - ctl.target.y) * 0.12; ctl.target.y += dy; cam.position.y += dy;
       sun.target.position.set(ctl.target.x, y, ctl.target.z); sun.position.set(ctl.target.x + span * 0.4, y + span * 1.2, ctl.target.z + span * 0.6);
       floors.forEach((f, i) => { f.group.visible = i === cur; });
       // Cut away the outer walls facing the camera, so you can see in.
       dir.subVectors(cam.position, ctl.target).setY(0).normalize();
-      for (const wg of floors[cur].walls) { const facing = wg.userData.normal.dot(dir) > 0.25; wg.scale.y += ((facing ? 0.1 : 1) - wg.scale.y) * 0.2; }
+      for (const wg of sc ? [...floors[cur].walls, ...sc.walls] : floors[cur].walls) { const facing = wg.userData.normal.dot(dir) > 0.25; wg.scale.y += ((facing ? 0.1 : 1) - wg.scale.y) * 0.2; }
       // Move and pose everyone on this floor.
       for (const p of s.people.values()) {
         if (p.fi !== cur) { p.fig.visible = false; if (p.tag) p.tag.style.display = 'none'; continue; }
@@ -150,7 +161,8 @@ export default function Interior({ d, role }) {
     const s = st.current; if (!s) return;
     s.scene.background.set(night ? 0x0d1424 : 0xbfd8ec); s.scene.fog.color.set(night ? 0x0d1424 : 0xbfd8ec);
     s.hemi.color.set(night ? 0x8090c0 : 0xffffff); s.hemi.groundColor.set(night ? 0x202028 : 0x8a7a60); s.hemi.intensity = night ? 0.75 : 1.0;
-    s.sun.color.set(night ? 0xffe0b0 : 0xfff2dc); s.sun.intensity = night ? 1.1 : 1.6; s.ground.material.color.set(night ? 0x1a2018 : 0x6a8a5a); s.R.toneMappingExposure = night ? 0.9 : 1.05;
+    s.sun.color.set(night ? 0xffe0b0 : 0xfff2dc); s.sun.intensity = night ? 1.1 : 1.6; s.ground.material.color.set(s.ground.userData.col != null ? (night ? new THREE.Color(s.ground.userData.col).multiplyScalar(0.35).getHex() : s.ground.userData.col) : night ? 0x1a2018 : 0x6a8a5a); s.R.toneMappingExposure = night ? 0.9 : 1.05;
+    if (s.sc?.dark) { s.scene.background.set(0x0b0d10); s.scene.fog.color.set(0x0b0d10); s.scene.fog.near = 20; s.scene.fog.far = 90; s.sun.intensity = 0.5; s.hemi.intensity = 1.25; s.hemi.color.set(0xfff4e0); }
   }, [night, plan]);
 
   // People: placed (and re-placed) whenever who is here changes.
@@ -193,22 +205,24 @@ export default function Interior({ d, role }) {
       <div ref={labels} className="int-labels" />
       <div className="int-head">
         <b>{plan.floors[floor]?.name}</b>
-        <span className="dim">{plan.floors.length > 1 ? `floor ${floor === 0 ? 'G' : floor} of ${plan.floors.length}` : 'single storey'} · {String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')}{night ? ' · night' : ''}</span>
+        {plan.vehicle && <span className="int-ride" ref={ride} />}
+        <span className="dim">{plan.unit ? (plan.floors.length > 1 ? `${plan.unit} ${floor + 1} of ${plan.floors.length}` : plan.unit) : plan.levels ? `level ${plan.levels[floor]}` : plan.floors.length > 1 ? `floor ${floor === 0 ? 'G' : floor} of ${plan.floors.length}` : 'single storey'} · {String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')}{night ? ' · night' : ''}</span>
         <small className="dim">drag to turn · double-click to look closer · wheel to zoom · click someone to open them</small>
-        <span className="dim">{counts[floor] || 0} on this floor · {here.length} in the building{staffAway ? ` · ${staffAway} staff away` : ''}</span>
+        <span className="dim">{counts[floor] || 0} {plan.unit ? `in this ${plan.unit}` : 'on this floor'} · {here.length} {plan.vehicle ? 'aboard' : 'in the building'}{staffAway ? ` · ${staffAway} staff away` : ''}</span>
       </div>
       {plan.floors.length > 1 && (
         <div className="int-floors">
           <button disabled={floor >= plan.floors.length - 1} onClick={() => setFloor(f => f + 1)}>▲</button>
           {[...plan.floors.keys()].reverse().map(i => (
             <button key={i} className={i === floor ? 'on' : ''} onClick={() => setFloor(i)} title={plan.floors[i].name}>
-              <span>{i === 0 ? 'G' : i}</span><small>{plan.floors[i].name}</small>{counts[i] ? <i>{counts[i]}</i> : null}
+              <span>{plan.levels ? plan.levels[i] : plan.unit ? i + 1 : i === 0 ? 'G' : i}</span><small>{plan.floors[i].name}</small>{counts[i] ? <i>{counts[i]}</i> : null}
             </button>
           ))}
           <button disabled={floor <= 0} onClick={() => setFloor(f => f - 1)}>▼</button>
         </div>
       )}
-      {here.length === 0 && <div className="int-empty">Nobody is here right now{staffAway ? ` — ${staffAway} staff have gone home` : ''}. The rooms are as they left them.</div>}
+      {here.length === 0 && plan.vehicle && <div className="int-empty">Nobody is aboard this run. The seats are empty.</div>}
+      {here.length === 0 && !plan.vehicle && <div className="int-empty">Nobody is here right now{staffAway ? ` — ${staffAway} staff have gone home` : ''}. The rooms are as they left them.</div>}
       {hover && (
         <div className="int-hover" style={{ left: hover.x + 14, top: hover.y + 10 }}>
           <b>{hover.a.name}</b>

@@ -6,6 +6,7 @@ import { ElectionBlock } from './Election.jsx';
 import { VentureDetail } from './Ventures.jsx';
 import { BizProducts } from './Products.jsx';
 import Interior from '../interior/Interior.jsx';
+import { BoardButtons } from './Vehicle.jsx';
 
 const flows = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]);
 
@@ -105,6 +106,7 @@ export function Inside({ id }) {
         <button onClick={() => w.showOnMap(id)}>show on the map</button>
         {x.owner !== undefined && <button onClick={() => w.act('/sell/' + id, {}, 'Put up for sale.')}>🏷 put up for sale</button>}
       </div>
+      <BoardButtons role={d.role} />
       {view === '3d' ? <Interior d={d} role={d.role} /> : <div className="board-cols three">
         <div className="board-side">
           <Card title={`🪑 Here now · ${here.length}`} className="scroll">

@@ -60,11 +60,9 @@ function pack(pk, out, ds, x0, bw, y0, bank) {
   }
   if (cur.length) chunks.push(cur);
 
-  let y = y0, lastD = out.districts.length, lastV = out.vroads.length;
-  for (const row of chunks) {
-    lastD = out.districts.length; lastV = out.vroads.length;
+  // Give columns, one at a time, to whichever quarter is tallest, so the quarters in a row come out about the same height.
+  const layoutRow = row => {
     const gaps = row.slice(1).reduce((s, b) => s + gap(b), 0);
-    // Give columns, one at a time, to whichever quarter is tallest, so the quarters in a row come out about the same height.
     const cols = row.map(b => (D(b) === 0 ? perRow : 1));
     const total = () => row.reduce((s, b, k) => s + widthOf(b, cols[k]), 0) + gaps;
     for (;;) {
@@ -78,6 +76,21 @@ function pack(pk, out, ds, x0, bw, y0, bank) {
       if (best < 0) break;
       cols[best]++;
     }
+    return { cols, total, height: Math.max(...row.map((b, k) => heightOf(b, cols[k]))) };
+  };
+  // Side by side, a wide neighbour (a campus) can squeeze a quarter of many houses into one long column, and the
+  // whole row (both banks) is stretched to match, leaving bare ground. When stacking them is clearly shallower, stack.
+  for (let i = 0; i < chunks.length; i++) {
+    const row = chunks[i];
+    if (row.length < 2 || row.some(b => D(b) === 0)) continue;
+    const together = layoutRow(row).height, apart = row.reduce((s, b) => s + layoutRow([b]).height, 0);
+    if (apart < together * 0.8) { chunks.splice(i, 1, ...row.map(b => [b])); i += row.length - 1; }
+  }
+
+  let y = y0, lastD = out.districts.length, lastV = out.vroads.length;
+  for (const row of chunks) {
+    lastD = out.districts.length; lastV = out.vroads.length;
+    const { cols, total } = layoutRow(row);
     const spare = sub(bw, total());
     let x = x0, rowH = 0;
     row.forEach((b, k) => {

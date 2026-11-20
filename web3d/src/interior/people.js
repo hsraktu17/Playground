@@ -3,6 +3,7 @@
 // serving at a counter, eating, writing in class, asleep in bed, praying, running on a treadmill — and animated.
 import * as THREE from 'three';
 import { mat } from './furniture.js';
+import { VEHICLES } from './vehicles.js';
 
 const G = {
   torso: new THREE.CylinderGeometry(0.17, 0.15, 0.52, 12).translate(0, 0.27, 0),
@@ -41,6 +42,7 @@ function uniform(role, zone, title = '') {
   const t = title.toLowerCase();
   if (/ceo|cfo|cto|coo|chief|director|vp|head|president|mayor|manager|partner/.test(t)) return { shirt: 0xf2f2f2, legs: 0x23262e, jacket: 0x23262e, tie: 0x8a1a2a };
   if (role === 'hospital') return /doctor|surgeon/.test(t) || zone === 'surgery' ? { shirt: 0x5ab8a8, legs: 0x5ab8a8, coat: 0xf8f8f8 } : { shirt: 0x5a8ad8, legs: 0x5a8ad8 };
+  if (VEHICLES.has(role)) return { shirt: 0x24324e, legs: 0x24324e, jacket: 0x24324e, tie: 0xd23a2a, hat: 0x24324e };
   if (role === 'police' || role === 'jail') return { shirt: 0x1e2a4a, legs: 0x1e2a4a, hat: 0x1e2a4a };
   if (role === 'fire') return { shirt: 0xc89a4a, legs: 0xc89a4a, vest: 0xe8e040 };
   if (role === 'court') return { shirt: 0x111111, legs: 0x111111, coat: 0x111111 };
@@ -146,6 +148,7 @@ export function poseFor(a, spot) {
 /** Which spots suit someone, best first, given their activity and whether they work here. */
 export function wants(a, role) {
   const act = a.activity || '';
+  if (VEHICLES.has(role)) return a.works_here ? (a.crew === 'driver' ? ['drive', 'work', 'stand'] : ['work', 'stand', 'seat']) : a.standing ? ['stand', 'seat'] : ['seat', 'stand'];
   if (a.status === 'asleep' || act === 'sleeping') return ['bed', 'rest', 'patient', 'wait'];
   if (act === 'recovering') return ['bed', 'patient', 'rest', 'wait'];
   if (a.works_here && (act === 'working' || act === 'researching')) {

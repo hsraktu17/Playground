@@ -212,3 +212,16 @@
   .int-floors button:first-child, .int-floors button:last-child { display: block; min-width: 0; text-align: center; }
   .int-empty { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 7px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
   .int-hover { position: absolute; display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 9px; background: rgba(16, 20, 30, .92); border: 1px solid var(--line); pointer-events: none; max-width: 280px; font-size: 12px; }
+.interior .int-ride { color: #ffd75a; font-weight: 600; font-size: 13px; }
+.lb.stn { background: rgba(18, 34, 74, .92); border-color: rgba(120, 160, 255, .5); font-weight: 600; }
+.board-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.board-row button { flex: 1 1 auto; }
+.vehicle-page .vp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+.vehicle-page .vp-badge { display: inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 700; color: #fff; }
+.vehicle-page .vp-stops { display: flex; flex-wrap: wrap; gap: 4px; font-size: 12px; margin: 6px 0 10px; }
+.vehicle-page .vp-stops span { padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,.06); }
+  .card.dreams { max-height: 46%; flex: none; }
+  .dream { padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  .dream:last-child { border-bottom: 0; }
+  .dream .why { font-style: italic; color: #d9cfa8; margin: 2px 0; }
+  .dream .small { font-size: 11px; }

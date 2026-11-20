@@ -24,7 +24,9 @@ pub fn is_aviation(v: &Venture) -> bool {
 pub fn custom_is_aviation(c: &Option<super::ventures::Custom>) -> bool {
     c.as_ref().is_some_and(|c| {
         let t = format!("{} {}", c.what, c.name).to_lowercase();
-        AVIATION.iter().any(|k| t.contains(k))
+        // Gliders, balloons and kites fly from a hillside or a field, not a runway.
+        let no_runway = ["glid", "balloon", "kite", "zip line", "zipline", "parachut", "skydiv"].iter().any(|k| t.contains(k));
+        !no_runway && AVIATION.iter().any(|k| t.contains(k))
     })
 }
 

@@ -96,6 +96,17 @@ const RESULT_SCHEMA: &str = r#"Respond with ONLY a JSON object, no prose, no cod
  "thought": "<your private feeling, 1 sentence>",
  "feeling": <-1.0 to 1.0>}"#;
 
+/// Sim days between fresh, Claude-chosen research questions.
+const FRESH_EVERY_DAYS: f64 = 20.0;
+
+/// "Boiled clean water (mark 24)" -> "Boiled clean water".
+fn base_title(t: &str) -> &str {
+    match t.rfind(" (mark ") {
+        Some(i) if t.ends_with(')') => &t[..i],
+        _ => t,
+    }
+}
+
 /// Rule-based research ideas, in the order a town would reach them: each
 /// field's first idea comes before its second, and so on. A discovered idea
 /// is never researched again.
@@ -169,6 +180,24 @@ impl World {
         self.cfg.llm_enabled && self.tokens_used < self.cfg.token_budget
     }
 
+    /// Which fresh-question period we're in (one every FRESH_EVERY_DAYS).
+    fn fresh_slot(&self) -> i64 {
+        (self.year * 365.0 / FRESH_EVERY_DAYS).floor() as i64
+    }
+
+    fn fresh_question_due(&self) -> bool {
+        !self.paused && self.llm_possible() && self.civic.lab_ai.get("fresh_question") != Some(&self.fresh_slot())
+    }
+
+    /// Every distinct question Eden has studied, by title with "(mark N)" stripped.
+    fn studied_titles(&self) -> Vec<String> {
+        let mut t: Vec<String> = self.projects.values().filter(|p| p.lab.is_none()).map(|p| base_title(&p.title).to_string()).collect();
+        t.extend(FALLBACK_PROJECTS.iter().map(|f| f.0.to_string()));
+        t.sort_by_key(|s| s.to_lowercase());
+        t.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        t
+    }
+
     fn smarts_of(a: &Agent) -> f32 {
         a.tier.smarts() + a.capability.bonus()
     }
@@ -183,8 +212,17 @@ impl World {
         let has_project = a.project.is_some();
         let rate = if has_project { base * self.lab_supply_bonus(id, dd) } else { base };
         let Some(a) = self.agents.get(&id) else { return };
+        let curious = a.traits.openness > 0.45;
         match a.project {
             None => {
+                // Every few weeks a curious mind gets to ask Claude for a question
+                // nobody in Eden has studied yet. It skips the hourly cap (like
+                // daydreams); only the token budget can stop it.
+                if curious && self.fresh_question_due() {
+                    self.civic.lab_ai.insert("fresh_question".into(), self.fresh_slot());
+                    jobs.push(Job::Research(self.make_research_job(id, None, Stage::Choose)));
+                    return;
+                }
                 // A hobby scientist in for the evening: join a bench, or start one.
                 if self.hobby_research_start(id) {
                     return;
@@ -267,12 +305,27 @@ impl World {
             .filter(|p| p.status == ProjectStatus::Active && p.lead != me)
             .map(|p| format!("{} is working on \"{}\" ({}, {:.0}% done)", self.name(p.lead), p.title, p.field.label(), p.progress * 100.0))
             .collect();
-        let past: Vec<String> = self
-            .projects
-            .values()
-            .filter(|p| p.status == ProjectStatus::Succeeded)
-            .filter_map(|p| p.discovery.as_ref().map(|d| format!("{d} (by {})", self.name(p.lead))))
-            .collect();
+        // One line per distinct discovery (the newest of each), newest first, so
+        // twenty refinements of the dynamo don't fill the prompt.
+        let mut done: Vec<&Project> = self.projects.values().filter(|p| p.status == ProjectStatus::Succeeded && p.lab.is_none()).collect();
+        done.sort_by(|a, b| b.finished_year.unwrap_or(0.0).total_cmp(&a.finished_year.unwrap_or(0.0)));
+        let mut bases: Vec<String> = Vec::new();
+        let mut past: Vec<String> = Vec::new();
+        for p in done {
+            let b = base_title(&p.title).to_lowercase();
+            if bases.contains(&b) {
+                continue;
+            }
+            bases.push(b);
+            if past.len() < 40 {
+                if let Some(d) = &p.discovery {
+                    past.push(format!("{} (by {})", base_title(d), self.name(p.lead)));
+                }
+            }
+        }
+        if bases.len() > past.len() {
+            past.push(format!("and {} more", bases.len() - past.len()));
+        }
         let failed: Vec<String> = self
             .projects
             .values()
@@ -309,7 +362,18 @@ impl World {
         let (schema, prompt) = match stage {
             Stage::Choose => (
                 CHOOSE_SCHEMA,
-                format!("{ctx}\n\nYou don't have a research project yet. Choose one you genuinely care about. Avoid copying a colleague's project unless you want to compete."),
+                format!(
+                    "{ctx}\n\nYou don't have a research project yet. Eden is now a town of {} people on the Danube, with a lake, wooded hills, a mountain, \
+                     a railway, an airport, a stock exchange, shops, factories, a hospital, a school and a university.\n\
+                     These questions have ALL been studied already, so do not pick any of them or anything close: {}.\n\n\
+                     Choose a NEW question nobody in Eden has asked, one you genuinely care about because of your own life and work. \
+                     It can be about anything that really happens in real life: the body and illness, food and farming, animals, plants, weather, \
+                     the river, materials, machines, money and trade, children, love, sleep, memory, crime, music, language, the stars. \
+                     It must be real-world science or study a person could actually carry out and test, not magic or fantasy. \
+                     Pick the field closest to it.",
+                    self.alive_count(),
+                    self.studied_titles().join("; ")
+                ),
             ),
             Stage::Note(n) => {
                 let p = &self.projects[&pid.unwrap()];
@@ -373,6 +437,15 @@ impl World {
                     return;
                 };
                 let title = r.project_title.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "An untitled inquiry".into());
+                // Already studied (or an empty reply): fall back to the rules.
+                let studied = self.studied_titles();
+                let q0 = r.question.clone().unwrap_or_default();
+                let repeat = studied.iter().any(|t| t.eq_ignore_ascii_case(base_title(&title)))
+                    || self.projects.values().any(|p| !q0.is_empty() && p.question.eq_ignore_ascii_case(&q0));
+                if repeat || q0.trim().is_empty() {
+                    self.start_project_fallback(job.agent);
+                    return;
+                }
                 let field = Field::parse(r.field.as_deref().unwrap_or(""));
                 let question = r.question.clone().unwrap_or_default();
                 let approach = r.approach.clone().unwrap_or_default();
@@ -386,8 +459,8 @@ impl World {
                     job.agent,
                     None,
                     Some(lab),
-                    format!("{name} began researching \"{title}\" ({}): {question}", field.label()),
-                    serde_json::json!({"project_id": pid, "field": field, "approach": approach, "say": r.say, "thought": r.thought, "feeling": r.feeling}),
+                    format!("💡 {name} wants to find out something nobody in Eden has asked: \"{title}\" ({}): {question}", field.label()),
+                    serde_json::json!({"project_id": pid, "field": field, "approach": approach, "say": r.say, "thought": r.thought, "feeling": r.feeling, "fresh": true}),
                 );
             }
             Stage::Note(n) => {
@@ -487,11 +560,35 @@ impl World {
     /// Rule-based project choice for when no model can be asked.
     pub(super) fn start_project_fallback(&mut self, id: AgentId) {
         let Some((t, q, ap, f)) = self.next_idea() else {
-            // Every idea Eden knows of has been found: refine an old one.
-            let (t, q, ap, f) = FALLBACK_PROJECTS[rand::random_range(0..FALLBACK_PROJECTS.len())];
-            let n = self.projects.values().filter(|p| p.title.starts_with(t)).count() + 1;
+            // Every idea Eden knows of has been found: refine an old one, but never one
+            // that a team is already working on, and the least-refined first. Fresh
+            // discoveries residents came up with themselves can be refined too.
+            let busy: Vec<String> = self.projects.values().filter(|p| p.status == ProjectStatus::Active && p.lab.is_none()).map(|p| base_title(&p.title).to_lowercase()).collect();
+            let mut pool: Vec<(String, String, String, Field)> = FALLBACK_PROJECTS.iter().map(|(t, q, a, f)| (t.to_string(), q.to_string(), a.to_string(), *f)).collect();
+            for p in self.projects.values().filter(|p| p.status == ProjectStatus::Succeeded && p.lab.is_none() && !p.title.contains(" (mark ")) {
+                if !pool.iter().any(|x| x.0.eq_ignore_ascii_case(&p.title)) {
+                    pool.push((p.title.clone(), p.question.clone(), p.approach.clone(), p.field));
+                }
+            }
+            let count = |t: &str| self.projects.values().filter(|p| base_title(&p.title).eq_ignore_ascii_case(t)).count();
+            let options: Vec<((String, String, String, Field), f64)> = pool.into_iter().filter(|x| !busy.contains(&x.0.to_lowercase())).map(|x| { let w = 1.0 / (1.0 + count(&x.0) as f64).powi(2); (x, w) }).collect();
+            if options.is_empty() {
+                return;
+            }
+            let total: f64 = options.iter().map(|o| o.1).sum();
+            let mut r = rand::random_range(0.0..total);
+            let mut pick = options.last().unwrap().0.clone();
+            for (x, w) in &options {
+                if r < *w {
+                    pick = x.clone();
+                    break;
+                }
+                r -= w;
+            }
+            let (t, q, ap, f) = pick;
+            let n = count(&t) + 1;
             let t = format!("{t} (mark {n})");
-            let pid = self.new_project(id, t.clone(), q.into(), ap.into(), f);
+            let pid = self.new_project(id, t.clone(), q, ap, f);
             let name = self.name(id);
             let lab = self.place_of(PlaceKind::ResearchLab);
             if let Some(a) = self.agents.get_mut(&id) {

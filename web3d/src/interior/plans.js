@@ -4,6 +4,7 @@
 // the spots where people can be: at a desk, in a bed, behind a counter, in a pew…
 import * as THREE from 'three';
 import * as F from './furniture.js';
+import { VEHICLES, vehiclePlan, fillVehicleZone, vehicleShell } from './vehicles.js';
 
 export const STOREY = 3.4;
 
@@ -26,6 +27,7 @@ const lobby = (name, extra) => ({ name, zones: [[0, 0, 0.6, 1, 'reception', { op
 
 /** The plan for a place: its footprint and its floors, ground first. */
 export function planFor(role, place = {}) {
+  if (VEHICLES.has(role)) return vehiclePlan(role, place);
   const people = Math.max((place.here || []).length, (place.staff || []).length, place.residents || 0);
   const many = (per, lo, hi) => Math.max(lo, Math.min(hi, Math.ceil(people / per)));
   switch (role) {
@@ -69,7 +71,8 @@ export function planFor(role, place = {}) {
     case 'chapel': return { W: 18, D: 28, floors: [{ name: 'Nave', zones: [[0, 0, 1, 1, 'chapel']] }] };
     case 'fire': return { W: 26, D: 18, floors: [{ name: 'Engine bay', zones: [[0, 0, 0.7, 1, 'garage', { fire: true }], [0.7, 0, 1, 0.55, 'workshop'], [0.7, 0.55, 1, 1, 'core']] }, { name: 'Crew quarters', zones: [[0, 0, 0.5, 1, 'dorm'], [0.5, 0, 0.8, 0.6, 'dining', { small: true }], [0.5, 0.6, 0.8, 1, 'lounge'], [0.8, 0, 1, 1, 'core']] }] };
     case 'depot': return { W: 34, D: 22, floors: [{ name: 'Bus garage', zones: [[0, 0, 0.75, 1, 'garage'], [0.75, 0, 1, 0.5, 'workshop'], [0.75, 0.5, 1, 1, 'lounge']] }] };
-    case 'railway': case 'metro': return { W: 30, D: 20, floors: [{ name: role === 'metro' ? 'Ticket hall' : 'Concourse', zones: [[0, 0, 1, 0.55, 'concourse'], [0, 0.55, 0.4, 1, 'cafe_bar'], [0.4, 0.55, 0.7, 1, 'shop', { small: true }], [0.7, 0.55, 1, 1, 'lounge', { open: true }]] }] };
+    case 'metro': return { W: 30, D: 20, levels: ['−1', 'G'], floors: [{ name: 'Platforms · underground', zones: [[0, 0, 1, 1, 'platforms']] }, { name: 'Ticket hall · street level', zones: [[0, 0, 1, 0.55, 'concourse'], [0, 0.55, 0.4, 1, 'cafe_bar'], [0.4, 0.55, 0.7, 1, 'shop', { small: true }], [0.7, 0.55, 1, 1, 'escalators']] }] };
+    case 'railway': return { W: 30, D: 20, floors: [{ name: role === 'metro' ? 'Ticket hall' : 'Concourse', zones: [[0, 0, 1, 0.55, 'concourse'], [0, 0.55, 0.4, 1, 'cafe_bar'], [0.4, 0.55, 0.7, 1, 'shop', { small: true }], [0.7, 0.55, 1, 1, 'lounge', { open: true }]] }] };
     case 'airport': return { W: 40, D: 24, floors: [{ name: 'Check-in', zones: [[0, 0, 1, 0.45, 'checkin'], [0, 0.45, 0.4, 1, 'shop', { small: true }], [0.4, 0.45, 0.7, 1, 'cafe_bar'], [0.7, 0.45, 1, 1, 'core']] }, { name: 'Departure gates', zones: [[0, 0, 1, 0.6, 'gates'], [0, 0.6, 0.4, 1, 'dining'], [0.4, 0.6, 0.7, 1, 'shop', { small: true }], [0.7, 0.6, 1, 1, 'core']] }] };
     case 'power': return { W: 34, D: 22, floors: [{ name: 'Turbine hall', zones: [[0, 0, 0.72, 1, 'turbines'], [0.72, 0, 1, 0.5, 'control'], [0.72, 0.5, 1, 1, 'workshop']] }] };
     case 'water': case 'sewer': return { W: 30, D: 20, floors: [{ name: role === 'water' ? 'Pump house' : 'Treatment hall', zones: [[0, 0, 0.7, 1, 'tanks', { dirty: role === 'sewer' }], [0.7, 0, 1, 0.5, 'control'], [0.7, 0.5, 1, 1, 'lab']] }] };
@@ -255,6 +258,28 @@ function fillZone(g, kind, x0, z0, x1, z1, o, i, H) {
       for (const zz of grid(z0 + 2.6, z1, 1.6, 0.2)) for (const xx of grid(x0, x1, 3.2, 0.6)) add(F.bench(g, xx, zz, PI, 2.6, 1));
       F.box(g, w, 2.6, 0.06, cx, 0.2, z0 + 0.03, 0x9ad0f0, { opacity: 0.35 }); roam(4); break;
     }
+    case 'platforms': {   // an island platform between two tracks, a train standing at one of them
+      const pw = Math.min(7, w * 0.36), lc = [0xf2c230, 0xd23a2a, 0x2e6da4];
+      F.box(g, pw, 0.02, d - 1, cx, 0.022, cz, 0xd8d2c4, { noShadow: true });
+      for (const sx of [-1, 1]) {
+        const ex = cx + sx * pw / 2, tx = cx + sx * (pw / 2 + 2.2);
+        F.box(g, 0.35, 0.02, d - 1, ex - sx * 0.2, 0.026, cz, 0xf2c230, { noShadow: true });                 // mind the gap
+        F.box(g, 3.6, 0.03, d, tx, 0.02, cz, 0x2a2a2c, { noShadow: true }); for (const rx of [-0.75, 0.75]) F.box(g, 0.08, 0.1, d, tx + rx, 0.04, cz, 0xa8aeb6, { metal: 0.7 });
+        F.box(g, 0.3, 3.2, d, cx + sx * (w / 2 - 0.2), 0, cz, 0xe8e2d2); F.box(g, 0.05, 0.5, d - 2, cx + sx * (w / 2 - 0.36), 2.2, cz, lc[(sx + 1) / 2 % 3], { glow: 0.3 });
+        if (sx > 0) {   // a metro train waiting with its doors shut
+          F.box(g, 2.8, 2.5, d - 3, tx, 0.15, cz, 0xd8dce2, { metal: 0.3 }); F.box(g, 2.82, 0.9, d - 3.4, tx, 1.15, cz, 0x2a3550, { opacity: 0.85 });
+          F.box(g, 2.84, 0.12, d - 3, tx, 0.95, cz, lc[2]); for (let z = z0 + 3; z < z1 - 2; z += 4.5) F.box(g, 0.04, 2.0, 1.3, tx - 1.42, 0.2, z, 0xf2c230);
+        }
+      }
+      for (let z = z0 + 2.5; z < z1 - 1.5; z += 4.5) { F.box(g, 0.6, 3.2, 0.6, cx, 0, z, 0xb8b2a6); for (const s of F.bench(g, cx - 0.9, z + 1.5, -PI / 2, 1.6)) S.push(s); for (const s of F.bench(g, cx + 0.9, z + 1.5, PI / 2, 1.6)) S.push(s); }
+      F.board(g, cx, z0 + 0.6, 0, Math.min(4, pw - 1), 0x0a0d12, 3);
+      for (let z = z0 + 1.5; z < z1 - 1; z += 1.7) for (const sx of [-1, 1]) S.push({ x: cx + sx * (pw / 2 - 0.9), z, rot: sx > 0 ? -PI / 2 : PI / 2, pose: 'stand', use: 'wait', y: 0 });
+      roam(4); break;
+    }
+    case 'escalators': {
+      for (const sx of [-0.7, 0.7]) { const e = F.box(g, 1.1, 0.25, d - 1.4, cx + sx, 0, cz, 0x5a5e66, { metal: 0.5 }); e.rotation.x = -0.35; e.position.y = 0.6; for (const hx of [-0.55, 0.55]) { const r = F.box(g, 0.08, 1.0, d - 1.4, cx + sx + hx, 0, cz, 0x2a2a2a); r.rotation.x = -0.35; r.position.y = 1.1; } }
+      F.box(g, w - 0.4, 0.5, 0.2, cx, 2.4, z0 + 0.3, 0x1e3a6e); roam(2); break;
+    }
     case 'turbines': { for (const xx of grid(x0, x1, 6, 1)) add(F.turbine(g, xx, cz, 0)); F.pipeRun(g, x0 + 0.5, x1 - 0.5, z0 + 0.6, 3.0, 0xd8b04a); F.pipeRun(g, x0 + 0.5, x1 - 0.5, z1 - 0.6, 3.0, 0x3c78be); break; }
     case 'control': add(F.controlDesk(g, cx, z0 + 0.4, 0, Math.min(5, w - 1))); F.plant(g, x1 - 0.5, z1 - 0.5, false); break;
     case 'tanks': { for (const zz of grid(z0, z1, 4.6, 0.6)) for (const xx of grid(x0, x1, 4.6, 0.6)) F.tank(g, xx, zz, 1.6, 3.2, o.dirty ? 0x7a8a5a : 0x6a9ab8); F.pipeRun(g, x0 + 0.5, x1 - 0.5, cz, 2.8); for (let k = 0; k < 4; k++) S.push({ x: x0 + 1 + k * (w - 2) / 3, z: cz + 1.2, rot: PI, pose: 'stand', use: 'work', y: 0 }); break; }
@@ -281,7 +306,7 @@ function fillZone(g, kind, x0, z0, x1, z1, o, i, H) {
 const r2 = (w, d) => Math.min(w, d) * 0.75;
 
 // ---------- walls ----------
-const OPEN = new Set(['cafe_bar', 'bar', 'dining', 'lounge', 'hall', 'reception', 'concourse', 'checkin', 'gates', 'showroom', 'trading', 'bank_hall', 'gallery', 'arcade', 'shop', 'court_floor', 'park', 'cemetery', 'site', 'pools']);
+const OPEN = new Set(['platforms', 'escalators', 'cafe_bar', 'bar', 'dining', 'lounge', 'hall', 'reception', 'concourse', 'checkin', 'gates', 'showroom', 'trading', 'bank_hall', 'gallery', 'arcade', 'shop', 'court_floor', 'park', 'cemetery', 'site', 'pools']);
 const WALL_IN = 0xece6da, WALL_OUT = 0xe0d6c4;
 /** A wall from (ax, az) to (bx, bz) with `doors` doorways of width `door` spaced along it. Interior walls are cut low. */
 function wall(g, ax, az, bx, bz, H, door = 1.0, inner = true, doors = 1) {
@@ -297,8 +322,8 @@ function wall(g, ax, az, bx, bz, H, door = 1.0, inner = true, doors = 1) {
 /** Build one floor: slab, outer walls with windows, inner walls, the zones' furniture, lights. Returns { group, spots, walls }. */
 export function buildFloor(plan, f, fi, night) {
   const g = new THREE.Group(), { W, D } = plan, H = STOREY, out = [], walls = [];
-  const flr = f.deck ? 0xb08a5a : [0xc8b89a, 0xb8c0c8, 0xd8ccb4, 0xa89070][fi % 4];
-  F.box(g, W + 0.3, 0.25, D + 0.3, 0, -0.25, 0, plan.outdoor ? 0x6a8a4a : 0x8a8a84);
+  const flr = plan.vehicle ? plan.vehicle.floor : f.deck ? 0xb08a5a : [0xc8b89a, 0xb8c0c8, 0xd8ccb4, 0xa89070][fi % 4];
+  if (!plan.vehicle) F.box(g, W + 0.3, 0.25, D + 0.3, 0, -0.25, 0, plan.outdoor ? 0x6a8a4a : 0x8a8a84); else if (!f.deck) F.box(g, W, 0.12, D, 0, -0.12, 0, 0x5a5e66);
   if (!plan.outdoor) F.box(g, W, 0.02, D, 0, 0, 0, flr, { rough: 0.6, noShadow: true });
   if (f.deck) { // a boat: a railing all round, a bow
     for (const sx of [-1, 1]) { F.box(g, 0.06, 1.0, D, sx * W / 2, 0, 0, 0xffffff); F.box(g, 0.1, 0.06, D, sx * W / 2, 1.0, 0, 0x8a5a3c); }
@@ -307,13 +332,14 @@ export function buildFloor(plan, f, fi, night) {
   let i = fi * 37;
   for (const [a0, b0, a1, b1, kind, o = {}] of f.zones) {
     const x0 = -W / 2 + a0 * W, z0 = -D / 2 + b0 * D, x1 = -W / 2 + a1 * W, z1 = -D / 2 + b1 * D;
-    const spots = fillZone(g, kind, x0, z0, x1, z1, o, i, H); i += 13;
+    const spots = plan.vehicle ? fillVehicleZone(g, kind, x0, z0, x1, z1, o, i, plan) : fillZone(g, kind, x0, z0, x1, z1, o, i, H); i += 13;
     for (const s of spots) { s.zone = kind; out.push(s); }
-    if (!o.open && !OPEN.has(kind) && !plan.outdoor && !f.deck) {   // walls on the zone's inner edges, each with a doorway
+    if (!o.open && !OPEN.has(kind) && !plan.outdoor && !f.deck && !plan.vehicle) {   // walls on the zone's inner edges, each with a doorway
       if (a0 > 0) wall(g, x0, z0, x0, z1, H, 1.0); if (b0 > 0) wall(g, x0, z0, x1, z0, H, 1.0);
     }
   }
-  if (!plan.outdoor && !f.deck) {
+  if (plan.vehicle) vehicleShell(g, plan, f, walls);
+  else if (!plan.outdoor && !f.deck) {
     // Outer walls: four, each a separate group so the side facing the camera can be cut away.
     const sides = [[-W / 2, -D / 2, W / 2, -D / 2, 0, -1], [W / 2, -D / 2, W / 2, D / 2, 1, 0], [W / 2, D / 2, -W / 2, D / 2, 0, 1], [-W / 2, D / 2, -W / 2, -D / 2, -1, 0]];
     for (const [ax, az, bx, bz, nx, nz] of sides) {
