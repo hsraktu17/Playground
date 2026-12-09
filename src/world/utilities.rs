@@ -188,7 +188,9 @@ impl World {
 
     /// The same, for a crew of any size and trade (`job` is what the rest are called).
     pub(super) fn crew_of(&mut self, mut crew: Vec<AgentId>, size: usize, station: u32, works: &str, kind: &str, job: &str) -> Vec<AgentId> {
-        crew.retain(|id| self.agents.get(id).map(|a| a.alive()).unwrap_or(false) && !self.in_jail(*id));
+        // Anyone who has since taken a job somewhere else has left the crew;
+        // they aren't marched back here.
+        crew.retain(|id| self.agents.get(id).map(|a| a.alive() && a.workplace.is_none_or(|w| w == station)).unwrap_or(false) && !self.in_jail(*id));
         for id in &crew {
             if let Some(a) = self.agents.get_mut(id) {
                 a.workplace = Some(station);
@@ -202,8 +204,15 @@ impl World {
                 .filter(|a| !self.is_official(a.id) && !crew.contains(&a.id) && a.jailed_until <= self.year)
                 .max_by(|a, b| a.traits.conscientiousness.total_cmp(&b.traits.conscientiousness))
                 .map(|a| a.id);
-            let chief = crew.is_empty();
+            // The first of the crew runs the place, unless someone (another farm's crew, say) already works there.
+            let chief = crew.is_empty() && !self.agents.values().any(|a| a.alive() && a.workplace == Some(station));
             let outsider = pick.is_none();
+            // Only the essential services (power, water, waste, fire) bring in people from outside once the
+            // town is full; a farm, a ski lift, a port or a railway waits for a resident to come free.
+            let essential = !matches!(kind, "farm_hired" | "tourism_hired" | "rail_hired" | "port_hired");
+            if outsider && !essential && self.alive_count() >= self.cfg.max_population {
+                break;
+            }
             let id = pick.unwrap_or_else(|| {
                 let req = SpawnRequest { age: Some(rf(26.0, 48.0) as f64), backstory: Some(format!("A {job} who moved to Eden for a job at {works}.")), ..Default::default() };
                 self.spawn_unchecked(GOD_ID, req)
@@ -228,6 +237,19 @@ impl World {
     fn staff_power(&mut self, station: u32) {
         let crew = std::mem::take(&mut self.civic.utilities.power.staff);
         self.civic.utilities.power.staff = self.crew_up(crew, station, POWER_STATION, "power_hired");
+    }
+
+    /// Essential works. Even while it is cutting costs, Town Hall pays to enlarge a plant that can't keep up,
+    /// as long as it has the cash and the bill won't push it back into borrowing.
+    pub(super) fn can_fund_essential(&self, cost: f64) -> bool {
+        let t = self.civic.treasury;
+        t > cost * 1.5 && (!self.austerity() || t - cost > super::bank::TOWN_BORROW_BELOW)
+    }
+
+    /// Share of the upkeep Town Hall pays: it skimps only when cash is really short (upkeep is cheap, and a
+    /// neglected plant puts out less every day).
+    pub(super) fn upkeep_share(&self) -> f64 {
+        if self.austerity() && self.civic.treasury < super::bank::TOWN_BORROW_BELOW { 0.4 } else { 1.0 }
     }
 
     pub(super) fn utilities_day(&mut self) {
@@ -262,9 +284,8 @@ impl World {
         let crew = self.civic.utilities.power.staff.len();
 
         // Upkeep: paid in full unless the town is short of money, and it shows in the grid's condition.
-        let tight = self.austerity();
         let (cap, mut cond) = (self.civic.utilities.power.capacity, self.civic.utilities.power.condition);
-        let upkeep_share = if tight { 0.4 } else { 1.0 };
+        let upkeep_share = self.upkeep_share();
         let hands = crew as f64 / CREW as f64;
         cond += 0.0007 * upkeep_share * (0.4 + 0.6 * hands) - 0.0007;
         self.book("power station upkeep", -cap * UPKEEP * upkeep_share);
@@ -389,7 +410,7 @@ impl World {
         if u.strained >= 30 {
             let add = (u.capacity * 0.4 / 10.0).ceil() * 10.0;
             let cost = add * BUILD;
-            if self.civic.treasury > cost * 1.5 && !tight {
+            if self.can_fund_essential(cost) {
                 u.capacity += add;
                 u.condition = (u.condition + 0.15).min(1.0);
                 u.strained = 0;
@@ -480,8 +501,7 @@ impl World {
         self.civic.utilities.water.staff = self.crew_up(crew, works, WATERWORKS, "water_hired");
         let hands = self.civic.utilities.water.staff.len() as f64 / CREW as f64;
 
-        let tight = self.austerity();
-        let upkeep_share = if tight { 0.4 } else { 1.0 };
+        let upkeep_share = self.upkeep_share();
         let (cap, mut cond) = (self.civic.utilities.water.capacity, self.civic.utilities.water.condition);
         let scap = self.civic.utilities.sewer.capacity;
         cond += 0.0007 * upkeep_share * (0.4 + 0.6 * hands) - 0.0007;
@@ -643,7 +663,7 @@ impl World {
         if u.history.len() > 180 {
             u.history.remove(0);
         }
-        let rich = |w: &World, cost: f64| w.civic.treasury > cost * 1.5 && !tight;
+        let rich = |w: &World, cost: f64| w.can_fund_essential(cost);
         if u.strained >= 30 {
             let add = (u.capacity * 0.4 / 10.0).ceil() * 10.0;
             let cost = add * WATER_BUILD;

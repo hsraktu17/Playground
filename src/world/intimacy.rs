@@ -20,7 +20,7 @@ impl World {
     /// Does `who` want this, with `with`, right now? Their own call.
     fn wants(&self, who: AgentId, with: AgentId, act: &str) -> bool {
         let (Some(a), Some(r)) = (self.agents.get(&who), self.rels.get(&key(who, with))) else { return false };
-        if !a.is_adult() || a.status != Status::Alive {
+        if !a.is_adult() || a.status != Status::Alive || self.in_jail(who) || self.in_jail(with) {
             return false;
         }
         let t = &a.traits;

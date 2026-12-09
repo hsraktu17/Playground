@@ -40,6 +40,9 @@ impl World {
         if n == super::railway::RAIL_STATION {
             return "railway";
         }
+        if n == super::seaport::PORT_NAME {
+            return "port";
+        }
         if n == super::mountains::TRAIL_HUT {
             return "hut";
         }

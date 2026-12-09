@@ -58,6 +58,21 @@ impl World {
         self.civic.pbanks.values().filter(|b| b.failed.is_none()).filter_map(|b| b.accounts.get(&id)).sum()
     }
 
+    /// Every account someone holds: the town bank first, then each private bank.
+    pub fn accounts_of(&self, id: AgentId) -> Vec<(String, f64)> {
+        let mut out = vec![];
+        if let Some(d) = self.bank.deposits.get(&id).filter(|d| **d >= 1.0) {
+            out.push(("Eden Savings Bank".to_string(), *d));
+        }
+        for (vid, b) in self.civic.pbanks.iter().filter(|(_, b)| b.failed.is_none()) {
+            if let Some(d) = b.accounts.get(&id).filter(|d| **d >= 1.0) {
+                let name = self.civic.ventures.list.iter().find(|v| v.id == *vid).map(|v| v.name.clone()).unwrap_or_else(|| "a private bank".into());
+                out.push((name, *d));
+            }
+        }
+        out
+    }
+
     /// Take up to `amt` from someone's savings: the town bank first, then
     /// their private accounts. Returns what was taken.
     pub(super) fn take_savings(&mut self, id: AgentId, amt: f64) -> f64 {
@@ -248,10 +263,18 @@ impl World {
             let t = &a.traits;
             let (o, c, n) = (t.openness as f64, t.conscientiousness as f64, t.neuroticism as f64);
             let family = |x: AgentId| x == id || a.spouse == Some(x) || a.partner == Some(x);
+            // Careful savers don't keep it all in one place: a bank already holding much of
+            // their savings counts for less, so the next move tends to open a new account.
+            let total = self.savings_of(id).max(1.0);
+            let spread = 0.6 + 0.8 * (c + n) / 2.0;
             let best = open.iter().map(|(vid, owner, _, _, staff, rate)| {
+                let held = self.civic.pbanks.get(vid).and_then(|b| b.accounts.get(&id)).copied().unwrap_or(0.0) / total;
+                if held >= 0.6 {
+                    return (*vid, f64::MIN);
+                }
                 let trust = self.rels.get(&key(id, *owner)).map(|r| r.affinity as f64).unwrap_or(0.0);
                 let friends = staff.iter().filter(|s| self.rels.get(&key(id, **s)).map(|r| r.affinity > 0.4).unwrap_or(false)).count() as f64;
-                let s = (rate - super::bank::SAVINGS_RATE) * 40.0 + 0.5 * trust + 0.15 * friends.min(2.0) + 0.3 * o - 0.35 * c - 0.3 * n + if family(*owner) || staff.contains(&id) { 0.8 } else { 0.0 } + rf(-0.2, 0.2) as f64;
+                let s = (rate - super::bank::SAVINGS_RATE) * 40.0 + 0.5 * trust + 0.15 * friends.min(2.0) + 0.3 * o - 0.35 * c - 0.3 * n + if family(*owner) || staff.contains(&id) { 0.8 } else { 0.0 } - spread * held + rf(-0.2, 0.2) as f64;
                 (*vid, s)
             }).max_by(|x, y| x.1.total_cmp(&y.1));
             let Some((vid, score)) = best else { continue };
@@ -259,7 +282,8 @@ impl World {
                 continue;
             }
             let have = self.bank.deposits.get(&id).copied().unwrap_or(0.0);
-            let amt = (have * rf(0.3, 0.7) as f64).floor();
+            let held = self.civic.pbanks.get(&vid).and_then(|b| b.accounts.get(&id)).copied().unwrap_or(0.0);
+            let amt = (have * rf(0.3, 0.7) as f64).min(total * 0.6 - held).floor();
             if amt < 500.0 {
                 continue;
             }
@@ -275,7 +299,11 @@ impl World {
             if let Some(a) = self.agents.get_mut(&id) {
                 a.remember(format!("I moved ${amt:.0} of my savings to {bname} for {:.1}% interest.", rate * 100.0));
             }
-            if amt >= 10_000.0 {
+            if new {
+                let who = self.name(id);
+                let n_acc = self.accounts_of(id).len();
+                self.log("bank_account", id, None, place, format!("{who} opened an account at {bname} with ${amt:.0} — their {} bank account.", ordinal(n_acc)), json!({"venture": vid, "amount": amt, "accounts": n_acc}));
+            } else if amt >= 10_000.0 {
                 let who = self.name(id);
                 self.log("bank_switch", id, None, place, format!("{who} moved ${:.0}k of savings from Eden Savings Bank to {bname} ({:.1}% a year against the town's {:.1}%).", amt / 1000.0, rate * 100.0, super::bank::SAVINGS_RATE * 100.0), json!({"venture": vid, "amount": amt}));
             }
@@ -341,4 +369,8 @@ impl World {
         }).collect();
         json!(list)
     }
+}
+
+fn ordinal(n: usize) -> &'static str {
+    match n { 1 => "first", 2 => "second", 3 => "third", 4 => "fourth", _ => "fifth" }
 }

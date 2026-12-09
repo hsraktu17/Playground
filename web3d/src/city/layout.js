@@ -162,7 +162,7 @@ function pack(pk, out, ds, x0, bw, y0, bank) {
 export function planTown(places, cfg) {
   const { RW, QUAY, ELEV, DISTRICT, BRIDGES, districtOf } = cfg;
   const w = MAP_W, rw = clamp(Math.floor(w / 16), 6, 16);
-  const groups = Array.from({ length: 18 }, () => []), parkCos = [];
+  const groups = Array.from({ length: 19 }, () => []);
   let homes = 0;
   const outside = [];   // the public works stand out of town, each where its job puts it
   let palace = null; const chapels = [];
@@ -180,20 +180,21 @@ export function planTown(places, cfg) {
       if (role === 'tech_works' || role === 'tech_lab') d = 13; // tech companies have their own park, out past the works
       if (d === 3) d = [3, 1, 10][homes++ % 3];               // homes take turns: villas, tenements, the hills
     }
-    if (d === 18) parkCos.push(p); else groups[d]?.push(p);
+    groups[d]?.push(p);
   }
   const rank0 = p => (p.role === 'town_hall' ? 0 : ['exchange', 'bank', 'metro', 'court'].includes(p.role) ? 1 : 2);
   groups[0].sort((a, b) => rank0(a) - rank0(b));
   if (!palace && chapels.length) { for (const c of chapels) groups[c.quarter ?? 11]?.push(c); chapels.length = 0; }   // no palace on the hill: the chapel stays in town
   groups[11].sort((a, b) => (a.role !== 'palace') - (b.role !== 'palace'));
 
-  // Pest is sized to hold the square (with as many terraces as it takes to fit); Buda gets the rest.
+  // Pest is sized to hold the square (with as many terraces as it takes to fit); Buda gets the rest. With the
+  // East Side taking the works past the highway, Pest needs a little under half the width.
   const n0 = groups[0].length, pestMax = sub(w, rw + TW + 4);
   const sqW = s => Math.max(1, cdiv(n0, 2 * s)) * TW + 2 + RINGC;
   let sides = n0 > 6 ? 2 : 1;
   while (sqW(sides) > pestMax && sides < 8) sides++;
   const perRow = Math.max(1, cdiv(n0, 2 * sides));
-  const pestW = Math.min(Math.max(sqW(sides), Math.floor(w * 55 / 100)), pestMax), budaW = sub(w, rw + pestW);
+  const pestW = Math.min(Math.max(sqW(sides), Math.floor(w * 48 / 100)), pestMax), budaW = sub(w, rw + pestW);
   const squareH = 4 + 2 * sides * (TH + 1) - 2 + PLAZA + 2 * RINGR;
 
   // Companies stand in the works quarter of their trade (the server says which): Óbuda (wheels and metal)
@@ -201,8 +202,10 @@ export function planTown(places, cfg) {
   const blocks = groups.map((l, d) => [d, l]);
 
   // North to south. Each row: Buda quarters, an island, Pest quarters.
-  let rows = [[[10, 2], 12, [5, 1]], [[3, 11], null, [0]], [[7], null, [8, 13, 4]], [[16], null, [15, 17]]];
-  rows.push([[9], null, [6]]);
+  // A fourth column: the East Side, past the M0 highway, where the business park, the Pest works and the printers
+  // spread out toward the railway and the airport.
+  let rows = [[[10, 2], 12, [5, 1], []], [[3, 11], null, [0], [18]], [[7], null, [13, 4], [8]], [[16], null, [15], [17]]];
+  rows.push([[9], null, [6], []]);
 
   const pk = { blocks, perRow, squareH }, N = b => blocks[b][1].length;
   const minW = b => (blocks[b][0] === 0 ? perRow * TW + 2 + RINGC : blocks[b][0] === 2 && uniOf(blocks[b][1]) ? UNI_MIN + 2 : TW + 2);
@@ -217,10 +220,13 @@ export function planTown(places, cfg) {
   if (islandBx == null) { blocks[4][1].push(...blocks[12][1]); blocks[12][1] = []; }
 
   const out = { tiles: [], districts: [], roads: [], vroads: [], plaza: null, ring: null, castle: null };
-  rows = rows.filter(([b, i, p]) => [...b, ...(i != null ? [i] : []), ...p].some(k => N(k) > 0));
+  rows = rows.filter(([b, i, p, e]) => [...b, ...(i != null ? [i] : []), ...p, ...e].some(k => N(k) > 0));
   const quay = RW + QUAY;
+  // The East Side starts just past the highway (which runs HWY east of the Pest edge).
+  const HWY = 105, EW = 120, ex0 = quay + sub(w, budaW + rw) * SX + HWY + 22;
   let y = 0;
-  rows.forEach(([bd, isl, pd], ri) => {
+  let eastUsed = 0;
+  rows.forEach(([bd, isl, pd, ed], ri) => {
     const island = isl != null && N(isl) > 0 && islandBx != null;
     const bx = island ? islandBx : budaW, px0 = bx + (island ? rwi : rw);
     const stretch = [];
@@ -233,7 +239,17 @@ export function planTown(places, cfg) {
     const hb = side(bd, 0, bx, { side: 'buda', X: c => -quay - (bx - c) * SX });
     const hi = island ? side([12], bx + chan, islW, { side: 'isle', X: c => (c - (bx + chan + islW / 2)) * SX }) : 0;
     const hp = side(pd, px0, sub(w, px0), { side: 'pest', X: c => quay + (c - px0) * SX });
-    const rowH = Math.max(hb, hi, hp, 6);
+    // The East Side spreads wider rather than deeper, so its row is no taller than the town beside it
+    // (a deep business park would stretch the Pest quarters next to it into empty ground).
+    let he = 0;
+    if (ed.some(k => N(k) > 0)) {
+      const want = Math.max(hb, hi, hp, 6), trial = bw => pack(pk, { tiles: [], districts: [], roads: [], vroads: [] }, ed, 0, bw, y, { side: 'east', X: c => ex0 + c * SX })[0];
+      let ew = EW;
+      for (const k of [1, 1.25, 1.5, 1.75, 2, 2.5, 3]) { ew = Math.round(EW * k); if (trial(ew) <= want) break; }
+      he = side(ed, 0, ew, { side: 'east', X: c => ex0 + c * SX });
+      eastUsed = Math.max(eastUsed, ew);
+    }
+    const rowH = Math.max(hb, hi, hp, he, 6);
     // Quarters at the bottom of a shorter bank reach down to the road.
     for (const [h, d0, d1, v0, v1] of stretch) {
       if (h === 0 || h === rowH) continue;
@@ -267,11 +283,14 @@ export function planTown(places, cfg) {
 
   const road = (ax, az, bx, bz, width, kind) => P.roads.push({ ax, az, bx, bz, w: width, kind });
   // The cross-town roads, each with its bridge.
+  // East of the town the avenues carry on over the highway and through the East Side.
+  const eastX1 = eastUsed ? ex0 + eastUsed * SX : 0;
+  P.east = eastUsed ? { x0: ex0, x1: eastX1 } : null;
   for (const r of out.roads) {
     const z = Z(r.y + r.h / 2);
     P.avenues.push({ z, name: BRIDGES[r.n] || 'Bridge' });
     road(xw - 30, z, -quay, z, r.h * SZ - 4, 'main');
-    road(quay, z, xe + 30, z, r.h * SZ - 4, 'main');
+    road(quay, z, eastUsed ? eastX1 + 10 : xe + 30, z, r.h * SZ - 4, 'main');
   }
   // Side roads between neighbouring quarters; the widest is the tree-lined avenue out to City Park.
   for (const v of out.vroads) { const x = v.bank.X(v.x + v.w / 2); road(x, Z(v.y0), x, Z(v.y1), v.w * SX - 1.5, v.avenue ? 'avenue' : 'side'); }
@@ -311,24 +330,18 @@ export function planTown(places, cfg) {
     P.mountains = { head, peaks, trails };
     road(xw - 30, midA, head.x, midA, 6, 'side');
   }
-  const hx = xe + 105, firstZ = P.avenues.length ? P.avenues[0].z : P.z1 / 2;
+  const hx = xe + HWY, firstZ = P.avenues.length ? P.avenues[0].z : P.z1 / 2;
   P.highway = { x: hx, z0: -220, z1: P.z1 + 220, w: 16 };
   road(hx, -220, hx, P.z1 + 220, 16, 'highway');
   road(xe + 30, firstZ, hx, firstZ, 9, 'main');
-  // The business park: firms that sell to other firms, in rows of sheds north of town beside the highway.
-  if (parkCos.length) {
-    const parkDist = { d: 18, name: 'BUSINESS PARK', side: 'out', elev: 0 }, cols = 3, z0 = -46;
-    parkCos.forEach((p, i) => { const c = i % cols, r = Math.floor(i / cols); P.lots.push({ p, x: hx + 32 + c * 30, z: z0 - r * 24, w: 26, d: 18, y: 0, dist: parkDist, out: true }); });
-    const rowsN = Math.ceil(parkCos.length / cols);
-    for (let r = 0; r <= rowsN; r += 2) road(hx, z0 - r * 24 + 12, hx + 32 + cols * 30 - 14, z0 - r * 24 + 12, 6, 'side');
-    P.park = { x0: hx + 18, x1: hx + 32 + cols * 30 - 14, z0: z0 - rowsN * 24 + 12, z1: z0 + 12 };
-  }
+  // The railway runs north–south just east of the East Side (or out past the highway when there is none).
+  const TX = Math.max(hx + 138, eastX1 + 40);
   // The airport: out on the flat fields east of the railway, well clear of the houses, reached by carrying the
   // station road on over the level crossing. Each airport is a whole complex; a second one lies beside the first.
   {
     const aps = outside.filter(p => (p.role === 'construction' ? p.site?.site_for : p.role) === 'airport');
     if (aps.length) {
-      const mid = P.avenues.length ? P.avenues[Math.floor(P.avenues.length / 2)].z : P.z1 / 2, tx = hx + 138, x0 = tx + 260, w = AIRPORT_W * SX;
+      const mid = P.avenues.length ? P.avenues[Math.floor(P.avenues.length / 2)].z : P.z1 / 2, tx = TX, x0 = tx + 200, w = AIRPORT_W * SX;
       let z = mid + 40;
       for (const p of aps) { const d = airportH(p) * SZ; P.lots.push({ p, x: x0 + w / 2, z: z + d / 2, w, d, y: 0, dist: { d: 6, name: 'AIRPORT FIELDS', side: 'out', elev: 0 }, out: true }); z += d + 24; }
       road(hx, mid, x0 - 8, mid, 9, 'main');
@@ -344,7 +357,7 @@ export function planTown(places, cfg) {
     // The railway: a double track running north–south past the M0, Eden Keleti station beside it, and the
     // station road from the highway crossing the tracks at a level crossing.
     if (kind === 'railway') {
-      const mid = P.avenues.length ? P.avenues[Math.floor(P.avenues.length / 2)].z : P.z1 / 2, tx = hx + 138;
+      const mid = P.avenues.length ? P.avenues[Math.floor(P.avenues.length / 2)].z : P.z1 / 2, tx = TX;
       P.rail = { x: tx, z0: -260, z1: P.z1 + 260, crossZ: mid, platZ: mid + 40 };
       P.lots.push({ p, x: tx + 26, z: mid + 40, w: 26, d: 56, y: 0, dist: outDist, out: true });
       road(hx, mid, tx + 12, mid, 9, 'main'); road(tx + 12, mid, tx + 12, mid + 13, 7, 'side');
@@ -362,7 +375,7 @@ export function planTown(places, cfg) {
     if (kind === 'landfill') { const x = hx + 58, z = P.z1 + 70; P.lots.push({ p, x, z, w: 64, d: 46, y: 0, dist: outDist, out: true }); road(hx, z, x - 30, z, 8, 'side'); continue; }
     if (kind === 'upstream') { const x = -(quay + 46); P.lots.push({ p, x, z: -92, w: 46, d: 32, y: 0, dist: outDist, out: true }); road(x, -74, x, 0, 7, 'side'); }
     else if (kind === 'downstream') { const x = quay + 46; P.lots.push({ p, x, z: P.z1 + 96, w: 46, d: 32, y: 0, dist: outDist, out: true }); road(x, P.z1, x, P.z1 + 78, 7, 'side'); }
-    else { const x = xe + 150; P.lots.push({ p, x, z: lastZ + 30, w: 60, d: 38, y: 0, dist: outDist, out: true }); road(xe + 30, lastZ, x + 34, lastZ, 9, 'main'); }
+    else { const x = eastUsed ? TX + 80 : xe + 150; P.lots.push({ p, x, z: lastZ + 30, w: 60, d: 38, y: 0, dist: outDist, out: true }); road(xe + 30, lastZ, x + 34, lastZ, 9, 'main'); }
   }
   P.gellert = { x: -(quay + 58), z: P.z1 + 100, h: 42, r: 92 };   // the rock south of the castle
   // The Royal Palace crowns the high hill behind Buda, looking down over the town and the river, with its own road up.

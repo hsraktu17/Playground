@@ -48,7 +48,7 @@ impl World {
             .values()
             .filter(|r| r.a == id || r.b == id)
             .map(|r| (if r.a == id { r.b } else { r.a }, r.affinity))
-            .filter(|(o, aff)| *aff >= min_aff && self.agents.get(o).map(|x| x.alive() && x.status == Status::Alive).unwrap_or(false))
+            .filter(|(o, aff)| *aff >= min_aff && self.agents.get(o).map(|x| x.alive() && x.status == Status::Alive && x.jailed_until <= self.year).unwrap_or(false))
             .collect();
         v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
         v.into_iter().take(n).map(|x| x.0).collect()
@@ -75,6 +75,15 @@ impl World {
             Some(a) => (a.name.clone(), a.home, a.traits.extraversion),
             None => return,
         };
+        if self.in_jail(id) {
+            if let Some(a) = self.agents.get_mut(&id) {
+                a.mood = lift(a.mood, -0.05);
+                a.remember(format!("I turned {age} behind bars."));
+            }
+            let jail = self.jail();
+            self.log("birthday", id, None, Some(jail), format!("{name} turned {age} in {}.", super::court::JAIL), json!({"age": age, "jailed": true}));
+            return;
+        }
         let friends = self.pals(id, 0.35, 6);
         let fnames: Vec<String> = friends.iter().take(3).map(|f| self.name(*f)).collect();
         if let Some(a) = self.agents.get_mut(&id) {

@@ -294,8 +294,7 @@ impl World {
         self.civic.utilities.waste.board.staff = crew.clone();
         let hands = crew.len() as f64 / BIN_CREW as f64;
 
-        let tight = self.austerity();
-        let share = if tight { 0.4 } else { 1.0 };
+        let share = self.upkeep_share();
         let (cap, mut cond) = (self.civic.utilities.waste.board.capacity, self.civic.utilities.waste.board.condition);
         cond = (cond + 0.0008 * share * (0.4 + 0.6 * hands) - 0.0008).clamp(0.05, 1.0);
         self.book("waste department upkeep", -cap * 0.01 * share);
@@ -310,21 +309,35 @@ impl World {
         }
         let mut piles = std::mem::take(&mut self.civic.utilities.waste.piles);
         piles.resize(n, 0.0);
-        let owed: Vec<f64> = (0..n).map(|q| piles[q] + day[q]).collect();
-        let mut need: f64 = owed.iter().sum();
+        // First today's bins, everywhere the lorries can reach; a quarter is missed only when
+        // today's rubbish there can't be taken.
+        let mut need: f64 = day.iter().sum();
         let mut missed: Vec<usize> = vec![];
         for q in SHED {
             if need <= supply {
                 break;
             }
-            if owed[q] > 0.0 {
+            if day[q] > 0.0 {
                 missed.push(q);
-                need -= owed[q];
+                need -= day[q];
             }
         }
-        let collected = need.max(0.0);
+        let mut collected = need.max(0.0);
+        // Then the spare rounds work through what piled up before, biggest heaps first. (Adding a
+        // whole backlog to one day's round meant a quarter missed once could never be cleared.)
+        let mut spare = (supply - collected).max(0.0);
+        let mut backlog: Vec<usize> = (0..n).filter(|q| !missed.contains(q) && piles[*q] > 0.0).collect();
+        backlog.sort_by(|a, b| piles[*b].total_cmp(&piles[*a]));
+        for q in backlog {
+            let take = piles[q].min(spare);
+            piles[q] -= take;
+            spare -= take;
+            collected += take;
+        }
         for q in 0..n {
-            piles[q] = if missed.contains(&q) { owed[q].min(day[q] * 60.0) } else { 0.0 };
+            if missed.contains(&q) {
+                piles[q] = (piles[q] + day[q]).min(day[q] * 60.0);
+            }
         }
         let dues: Vec<(u32, f64)> = loads.iter().filter(|(p, _)| !missed.contains(&quarters.get(*p).copied().unwrap_or(7))).map(|(p, l)| (*p, l * WASTE_RATE)).collect();
         let bills = self.charge(dues);
@@ -367,7 +380,7 @@ impl World {
         w.piling = piling;
         w.collected += collected;
         w.landfill += collected / LANDFILL;
-        let rich = |me: &World, cost: f64| me.civic.treasury > cost * 1.5 && !tight;
+        let rich = |me: &World, cost: f64| me.can_fund_essential(cost);
         // A full pit: Town Hall digs a new one, when it can pay.
         if w.landfill > 0.9 {
             if rich(self, PIT_COST) {

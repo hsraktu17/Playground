@@ -43,11 +43,14 @@ mod investors;
 mod land;
 mod youthgrant;
 mod hiring;
+mod layoffs;
 pub mod wealth;
 mod school;
 mod interior;
 mod techlab;
 mod growthplan;
+mod seaport;
+mod farms;
 mod schoollife;
 pub use school::letter as school_letter;
 mod stock;
@@ -98,6 +101,8 @@ pub struct Config {
     pub token_budget: i64,
     pub max_population: usize,
     pub seed_population: usize,
+    /// Bench only: no births while this many are alive (None = no cap).
+    pub birth_cap: Option<usize>,
 }
 
 impl Default for Config {
@@ -112,6 +117,7 @@ impl Default for Config {
             token_budget: 3_000_000,
             max_population: 40,
             seed_population: 6,
+            birth_cap: None,
         }
     }
 }
@@ -418,7 +424,10 @@ impl World {
             data,
         };
         self.next_event += 1;
-        let _ = self.db.send(DbMsg::Event(e.clone()));
+        {
+            let _t = crate::db::metrics::tick_timer();
+            let _ = self.db.send(DbMsg::Event(e.clone()));
+        }
         let data = e.data.clone();
         self.feed.push_back(e);
         if self.feed.len() > 400 {
@@ -449,6 +458,7 @@ impl World {
     }
 
     pub fn persist_all(&mut self) {
+        let _t = crate::db::metrics::tick_timer();
         for a in self.agents.values() {
             let _ = self.db.send(DbMsg::Agent(Box::new(a.clone())));
         }
@@ -463,6 +473,7 @@ impl World {
     }
 
     fn persist_world(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("year".into(), self.year.to_string()));
         let _ = self.db.send(DbMsg::World("tokens_used".into(), self.tokens_used.to_string()));
         let _ = self.db.send(DbMsg::World("places".into(), serde_json::to_string(&self.places).unwrap_or_default()));
@@ -727,6 +738,7 @@ impl World {
         self.drain_lab_ai(&mut jobs);
 
         if self.ticks % 15 == 0 {
+            let _t = crate::db::metrics::tick_timer();
             for a in self.agents.values().filter(|a| a.alive()) {
                 let _ = self.db.send(DbMsg::Agent(Box::new(a.clone())));
             }
@@ -1026,6 +1038,9 @@ impl World {
     // ---------- families ----------
 
     fn births(&mut self, dy: f64) {
+        if self.cfg.birth_cap.is_some_and(|cap| self.alive_count() >= cap) {
+            return;
+        }
         // Married couples, and any couple (married or not) who decided together
         // to try for a child. Unmarried couples only have children by choice.
         let fertile = |w: &World, m: AgentId, d: AgentId| {

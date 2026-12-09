@@ -147,6 +147,12 @@ pub struct Civic {
     pub school: super::school::School,
     #[serde(default)]
     pub growth_plan: super::growthplan::GrowthPlan,
+    /// The Port of Eden (seaport.rs).
+    #[serde(default)]
+    pub port: super::seaport::Seaport,
+    /// The farms north of town (farms.rs).
+    #[serde(default)]
+    pub farms: super::farms::Farms,
     #[serde(default)]
     pub school_life: super::schoollife::SchoolLife,
     /// The month (year*12) each lab last used its one AI call.
@@ -892,6 +898,7 @@ impl World {
     }
 
     pub fn persist_civic(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("civic".into(), serde_json::to_string(&self.civic).unwrap_or_default()));
     }
 }

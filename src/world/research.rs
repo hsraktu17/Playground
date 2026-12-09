@@ -848,6 +848,7 @@ impl World {
     }
 
     pub fn persist_research(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("projects".into(), serde_json::to_string(&self.projects).unwrap_or_default()));
         let _ = self.db.send(DbMsg::World("tech".into(), serde_json::to_string(&self.tech).unwrap_or_default()));
     }

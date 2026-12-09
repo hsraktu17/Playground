@@ -1,3 +1,4 @@
+mod bench;
 mod brain;
 mod db;
 mod model;
@@ -130,6 +131,33 @@ enum Cmd {
     Budget,
     /// Family tree of one being, or every family line in Eden.
     Family { id: Option<u64> },
+    /// Storage benchmark: run the sim flat-out on a fresh scratch DB and
+    /// report DB growth, commit latency, tick DB time and read latency (JSON).
+    Bench {
+        /// Must not exist yet; never point this at a live world.
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, default_value_t = 86)]
+        agents: usize,
+        #[arg(long, default_value_t = 10.0)]
+        years: f64,
+        /// Run brain jobs inline with canned replies.
+        #[arg(long)]
+        mock: bool,
+        #[arg(long, default_value_t = 2.0)]
+        tick_secs: f64,
+        /// Keep 1.0 for live-comparable rows per sim year (1800 ticks/year).
+        #[arg(long, default_value_t = 1.0)]
+        time_scale: f64,
+        #[arg(long, default_value_t = 30)]
+        read_reps: usize,
+        /// Write the JSON report here instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Hold the population near --agents (no births at/above it).
+        #[arg(long)]
+        cap_births: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -161,6 +189,7 @@ fn main() -> anyhow::Result<()> {
                 token_budget,
                 max_population,
                 seed_population,
+                birth_cap: None,
             };
             let db_path = if db.is_absolute() { db } else { std::env::current_dir()?.join(db) };
             tokio::runtime::Runtime::new()?.block_on(server::serve(server::ServeOpts { db_path, port, cfg, mock, start_paused: paused }))?;
@@ -182,6 +211,9 @@ fn main() -> anyhow::Result<()> {
                     println!("✗ {}", s(&r["error"]));
                 }
             }
+        }
+        Cmd::Bench { db, agents, years, mock, tick_secs, time_scale, read_reps, out, cap_births } => {
+            bench::run(bench::BenchOpts { db, agents, years, mock, tick_secs, time_scale, read_reps, out, cap_births })?
         }
         Cmd::Status => println!("{}", serde_json::to_string_pretty(&c.get("/status")?)?),
         Cmd::Agents { all } => {

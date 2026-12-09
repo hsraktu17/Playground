@@ -860,7 +860,7 @@ impl World {
             let buyers: Vec<AgentId> = self
                 .agents
                 .values()
-                .filter(|a| a.alive() && a.is_adult())
+                .filter(|a| a.alive() && a.is_adult() && a.jailed_until <= self.year)
                 .filter(|a| if sort == "device" { t.owners.get(&a.id).map(|g| *g + 1 < t.generation).unwrap_or(true) } else { !t.owners.contains_key(&a.id) })
                 .map(|a| a.id)
                 .collect();
@@ -933,11 +933,15 @@ impl World {
             // software, `exported` counts subscribers abroad.
             if weekday {
                 let reach = if sort == "device" { 1.0 } else { 2.0 };
-                let expect = reach * (0.3 * sell_each + self.civic.ventures.visitors_today / 100.0 / lines) * line.reputation * t.quality * rf(0.5, 1.5) as f64;
+                let ships = if sort == "device" { self.port_export_boost() } else { 1.0 };
+                let expect = reach * (0.3 * sell_each + self.civic.ventures.visitors_today / 100.0 / lines) * line.reputation * t.quality * rf(0.5, 1.5) as f64 * ships;
                 let n = expect.floor() as u64 + if chance(expect.fract()) { 1 } else { 0 };
                 if n > 0 {
                     let price = t.price * 0.85;
                     let rev = n as f64 * price;
+                    // Phones, laptops and the rest go out by sea through the port, and pay customs there.
+                    let cut = if sort == "device" { self.port_export(&t.model, &v.name, n as u32, "units", rev) } else { 0.0 };
+                    profit -= cut;
                     let commission = if reps.is_empty() { 0.0 } else { rev * COMMISSION * 0.5 };
                     for r in &reps {
                         if let Some(a) = self.agents.get_mut(r) {
@@ -981,7 +985,7 @@ impl World {
                 // Someone gives up waiting and complains.
                 let worst = tl.products.iter_mut().max_by(|a, b| a.tickets.total_cmp(&b.tickets)).unwrap();
                 worst.tickets -= 1.0;
-                let owners: Vec<AgentId> = worst.owners.keys().copied().collect();
+                let owners: Vec<AgentId> = worst.owners.keys().copied().filter(|o| self.agents.get(o).is_some_and(|a| a.alive() && a.jailed_until <= self.year)).collect();
                 let model = worst.model.clone();
                 tl.unhappy += 1;
                 if let Some(c) = owners.get(rand::random_range(0..owners.len().max(1))).copied() {

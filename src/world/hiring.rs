@@ -17,7 +17,7 @@ impl World {
         let now = self.year;
         let v = &self.civic.ventures.list[i];
         let (owner, n, opened) = (v.owner, v.staff.len(), v.opened);
-        if n >= want || !self.agents.get(&owner).map(|a| a.alive()).unwrap_or(false) {
+        if n >= want || now < v.freeze_until || !self.agents.get(&owner).map(|a| a.alive()).unwrap_or(false) {
             return;
         }
         // Tech companies recruit from wherever the talent is: one that was

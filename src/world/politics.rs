@@ -4,7 +4,7 @@
 //! character (or stay independent) and may switch when disillusioned. Each
 //! party's most influential member leads it and is its mayoral nominee.
 //!
-//! The Eden Council: seven seats, elected with the mayor, shared out by each
+//! The Eden Council: twenty-one seats, elected with the mayor, shared out by each
 //! party's share of the vote. It meets every Monday. A councillor proposes a
 //! law when the town's troubles call for it (bar fights → a pub curfew,
 //! evictions → a rent cap, ...). Councillors vote by party line, their own
@@ -30,7 +30,7 @@ pub const PARTIES: [(&str, &str, &str); 4] = [
 
 /// Mayors may serve this many full terms in a row.
 pub const TERM_LIMIT: u32 = 2;
-pub const SEATS: usize = 7;
+pub const SEATS: usize = 21;
 
 /// Laws the council can pass: (key, title, what it does).
 pub const LAWS: [(&str, &str, &str); 7] = [
@@ -1197,7 +1197,19 @@ impl World {
     /// Once a day.
     pub(super) fn politics_day(&mut self) {
         self.parties_day();
-        if self.civic.politics.council.is_empty() && self.civic.mayor.is_some() {
+        // No council yet, or fewer than half its seats filled (deaths, or the chamber was enlarged): the town
+        // elects a full council again. A small town can't fill all the seats, so "half" means half of the
+        // seats its party members could actually take; otherwise it would vote again every single day.
+        let council = &self.civic.politics.council;
+        let could_sit = self
+            .civic
+            .politics
+            .party_of
+            .keys()
+            .filter(|id| self.agents.get(id).is_some_and(|a| a.alive()) && !self.in_jail(**id) && (council.contains(id) || !self.is_official(**id)))
+            .count();
+        let need = could_sit.min(SEATS).div_ceil(2).max(1);
+        if could_sit > 0 && self.civic.politics.council.len() < need && self.civic.mayor.is_some() {
             self.elect_council();
         }
         self.civic.politics.council.retain(|c| self.agents.get(c).map(|a| a.alive()).unwrap_or(false));
@@ -1258,7 +1270,7 @@ impl World {
             })).collect::<Vec<_>>(),
             "former_parties": p.parties.iter().filter(|x| x.dissolved.is_some()).map(|x| json!({"name": x.name, "founder": x.founder.map(nm), "founded": x.founded, "dissolved": x.dissolved})).collect::<Vec<_>>(),
             "independents": self.agents.values().filter(|a| a.alive() && a.is_adult() && self.party_of(a.id).is_none()).count(),
-            "council": p.council.iter().map(|c| json!({"name": nm(*c), "party": self.party_of(*c), "speaker": p.speaker == Some(*c)})).collect::<Vec<_>>(),
+            "seats": SEATS, "council": p.council.iter().map(|c| json!({"name": nm(*c), "party": self.party_of(*c), "speaker": p.speaker == Some(*c)})).collect::<Vec<_>>(),
             "laws": p.laws.iter().map(|(k, y)| json!({"law": law_title(k), "since": y, "effect": LAWS.iter().find(|l| l.0 == k).map(|l| l.2)})).collect::<Vec<_>>(),
             "motions": p.motions.iter().rev().take(15).map(|m| json!({"year": m.year, "what": m.what, "title": m.what.split_once(':').map(|(_, l)| law_title(l)).unwrap_or("no confidence"), "proposer": nm(m.proposer), "yes": m.yes.len(), "no": m.no.len(), "passed": m.passed, "vetoed": m.vetoed})).collect::<Vec<_>>(),
             "protests": p.protests.iter().rev().take(10).map(|x| json!({"year": x.year, "organiser": nm(x.organiser), "cause": x.cause, "turnout": x.turnout, "rowdy": x.rowdy})).collect::<Vec<_>>(),

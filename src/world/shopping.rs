@@ -132,7 +132,7 @@ impl World {
     }
 
     fn tech_grocery(&self) -> f64 {
-        self.tech.grocery_mult()
+        self.tech.grocery_mult() * self.port_food_mult() * self.farm_food_mult()
     }
 
     /// The store this being heads to, given what they're likely to need.
@@ -443,6 +443,7 @@ impl World {
     }
 
     pub fn persist_shops(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("store_revenue".into(), serde_json::to_string(&self.store_revenue).unwrap_or_default()));
     }
 }

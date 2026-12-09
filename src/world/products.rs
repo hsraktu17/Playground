@@ -258,7 +258,7 @@ impl World {
     }
 
     /// Split one sale between store, inventors and the maker.
-    fn record_sale(&mut self, prod: u64, qty: u32, store: Option<u32>) -> f64 {
+    pub(super) fn record_sale(&mut self, prod: u64, qty: u32, store: Option<u32>) -> f64 {
         let Some(p) = self.products.get(&prod).cloned() else { return 0.0 };
         let gross = p.price * qty as f64;
         let store_cut = if store.is_some() { gross * STORE_CUT } else { 0.0 };
@@ -685,6 +685,7 @@ impl World {
     }
 
     pub fn persist_products(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("products".into(), serde_json::to_string(&self.products).unwrap_or_default()));
     }
 }

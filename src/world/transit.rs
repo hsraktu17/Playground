@@ -321,6 +321,8 @@ impl World {
         }
         self.civic.transit.riders_today = (bus, metro);
         self.railway_and_signals_day(road_users);
+        self.seaport_day();
+        self.farms_day();
         if self.civic.transit.roads_built {
             // Buses take up road space too, but move far more people.
             let load = road_users as f64 + 0.15 * bus as f64;

@@ -109,7 +109,7 @@ impl World {
 
     /// A weekend morning: friends plan a day out together.
     pub(super) fn plan_day_outs(&mut self) {
-        let ids: Vec<AgentId> = self.agents.values().filter(|a| a.status == Status::Alive && a.is_adult() && !a.busy).map(|a| a.id).collect();
+        let ids: Vec<AgentId> = self.agents.values().filter(|a| a.status == Status::Alive && a.is_adult() && !a.busy && a.jailed_until <= self.year).map(|a| a.id).collect();
         let mut booked: std::collections::BTreeSet<AgentId> = Default::default();
         let until = self.year + 1.0 / 365.0;
         for id in ids {

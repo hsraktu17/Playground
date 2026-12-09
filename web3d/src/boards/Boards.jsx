@@ -372,7 +372,7 @@ export function PoliticsBlock({ c, p }) {
       ))}
       {(p.former_parties || []).length > 0 && <Line dim>wound up: {p.former_parties.map(x => x.name).join(', ')}</Line>}
       <Line dim>independents: {p.independents || 0}</Line>
-      <H>🪑 Eden Council (7 seats, meets Mondays)</H>
+      <H>🪑 Eden Council ({p.seats ?? (p.council || []).length} seats, meets Mondays)</H>
       {(p.council || []).length === 0 && <Line dim>no council yet</Line>}
       {(p.council || []).map(m => <Line key={m.name}>{m.speaker ? '★ ' : ''}<Who name={m.name} /> — <span className="dim">{m.party || 'independent'}</span></Line>)}
       <H>📜 Laws in force</H>

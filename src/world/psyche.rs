@@ -249,7 +249,7 @@ impl World {
                         let how = pick(&["had bad cramps and stayed in with a hot water bottle", "felt drained and skipped the evening plans", "craved chocolate all day", "was snappy and just wanted to be left alone"]);
                         self.log("period", id, None, Some(home), format!("{name} {how} — her period started."), json!({}));
                     }
-                    if let Some(p) = partner {
+                    if let Some(p) = partner.filter(|p| !self.in_jail(*p) && !self.in_jail(id)) {
                         let caring = self.agents.get(&p).map(|x| x.traits.agreeableness).unwrap_or(0.0);
                         if chance(0.25 * caring as f64) {
                             let pn = self.name(p);
@@ -397,7 +397,7 @@ impl World {
 
     fn helpful_day(&mut self, id: AgentId) {
         let Some(a) = self.agents.get(&id) else { return };
-        if a.traits.agreeableness < 0.62 || !chance(0.025 * a.traits.agreeableness as f64) {
+        if a.traits.agreeableness < 0.62 || !chance(0.025 * a.traits.agreeableness as f64) || self.in_jail(id) {
             return;
         }
         let pals = self.pals(id, 0.15, 6);

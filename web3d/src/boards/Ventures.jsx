@@ -5,6 +5,11 @@ import { Bars, Card, H, KV, KindFeed, Kpis, Line, Meter, Pretty, Spark, Who, Who
 import { Loading } from './Boards.jsx';
 import { TechProducts, sellsLine } from './Products.jsx';
 
+const WHY = { losing_money: 'losing money', owner_broke: 'owner out of money', overstaffed: 'overstaffed', slump: 'sales slump', thin_work: 'not enough work', new_management: 'new management', automation: 'new machines', performance: 'fired: poor performance', jailed: 'in jail' };
+const DAYS90 = 90 / 365;
+/** Layoffs at a venture in the last 90 days. */
+const recentCuts = (v, year) => (v.layoffs || []).filter(x => year - x.at < DAYS90);
+
 const STAGE = { open: '#8fd3a8', building: '#e6c846', planned: '#8ab4ff', merged: '#9aa3b5', abandoned: '#ff7b7b', stalled: '#ff963c' };
 
 /** Everything about one venture: the build, the books, the people, the shares. */
@@ -12,6 +17,7 @@ export function VentureDetail({ v }) {
   const w = useWorld();
   const [tab, setTab] = useState('products');
   if (!v) return <Line dim>Nothing to show yet.</Line>;
+  const year = w.status?.year ?? 0;
   const ops = v.ops || {}, months = ops.months || [], esop = v.esop || {}, tech = v.tech;
   const tabs = [['products', 'Products'], ['books', 'Books'], ['people', 'People'], ['shares', 'Shares'], ...(tech ? [['tech', 'Tech']] : []), ['all', 'Everything']];
   const numKeys = months[0] ? Object.keys(months[0]).filter(k => typeof months[0][k] === 'number') : [];
@@ -74,6 +80,10 @@ export function VentureDetail({ v }) {
         <>
           <Line>{(v.staff || []).length} staff · wants {ops.staff_wanted} · hires {v.hire_policy} · {v.outside_hires} from outside · team skill {n(v.team_skill).toFixed(1)}</Line>
           {tech?.execs && <><H>Leadership</H>{Object.entries(tech.execs).map(([k, x]) => <KV key={k} k={k}><Who name={x} /></KV>)}</>}
+          {year < n(v.freeze_until) && <Line c="#7fc8ff">❄ Hiring freeze after layoffs — no new hires for {Math.ceil((v.freeze_until - year) * 365)} more days.</Line>}
+          <H note={(v.layoffs || []).length}>Layoffs</H>
+          {(v.layoffs || []).length === 0 && <Line dim>nobody has been let go</Line>}
+          {(v.layoffs || []).map((x, i) => <Line key={i} c={x.reason === 'performance' ? '#ff9f6b' : x.reason === 'jailed' ? '#9aa3b5' : '#ff7b7b'}>✂ <Who name={x.name} /> <span className="dim">— {WHY[x.reason] || x.reason} · {yr(x.at)}</span></Line>)}
           <H note={(v.perks || []).length}>Perks ({usd(v.perk_cost_per_staff_day)} per head a day)</H>
           <Line dim>{(v.perks || []).map(p => p.name).join(' · ') || 'none chosen'}</Line>
           <H note={(ops.roster || []).length}>Roster</H>
@@ -140,6 +150,7 @@ function Dreams({ d, onPick }) {
 
 export function Ventures() {
   const d = useApi('/ventures', 8000);
+  const year = useWorld().status?.year ?? 0;
   const [sel, setSel] = useState(null), [showAll, setShowAll] = useState(false);
   const list = useMemo(() => [...(d?.ventures || [])].filter(v => showAll || v.stage !== 'merged').sort((a, b) => n(b.income_30d) - n(a.income_30d)), [d, showAll]);
   if (!d) return <Loading />;
@@ -151,6 +162,7 @@ export function Ventures() {
         { label: 'ventures', value: open.length, note: `open · ${vs.filter(v => v.stage === 'building').length} building`, color: '#8fd3a8' },
         { label: 'jobs', value: open.reduce((t, v) => t + (v.staff || []).length, 0), note: 'staff at open ventures', color: '#7fe0ea' },
         { label: 'earned', value: money(vs.reduce((t, v) => t + n(v.income_30d), 0)), note: 'last 30 days', color: '#ffd27a' },
+        { label: 'laid off', value: open.reduce((t, v) => t + recentCuts(v, year).filter(x => x.reason !== 'jailed').length, 0), note: `last 90 days · ${open.filter(v => year < n(v.freeze_until)).length} hiring freezes`, color: '#ff7b7b' },
         { label: 'ideas', value: (d.ideas || []).length, note: 'waiting on a decision', color: '#c9a3ff' },
         { label: 'land', value: `${n(land.free)} free`, note: `${money(land.price_per_plot)}/plot` },
       ]} />
@@ -162,6 +174,7 @@ export function Ventures() {
               <div key={v.id} className={'pick' + (cur?.id === v.id ? ' on' : '')} onClick={() => setSel(v.id)}>
                 <b>{v.name}</b> <small style={{ color: STAGE[v.stage] }}>{v.stage}</small>
                 <div className="dim">{v.kind}{v.category && ` · ${v.category}`} · {v.owner} · {(v.staff || []).length} staff · {money(v.income_30d)}/30d</div>
+                {(recentCuts(v, year).length > 0 || year < n(v.freeze_until)) && <div className="cuts">{recentCuts(v, year).length > 0 && <span>✂ {recentCuts(v, year).length} let go</span>}{year < n(v.freeze_until) && <span className="freeze">❄ hiring freeze</span>}</div>}
                 <div className="sells">{sellsLine(v)}</div>
                 {v.stage === 'building' && <Meter v={v.built_pct} w={150} />}
               </div>

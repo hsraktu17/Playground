@@ -253,7 +253,7 @@ impl World {
 
         // Exports: buyers from outside, more as the airport gets busier.
         let visitors = self.civic.ventures.visitors_today;
-        let mut want = 0.05 + visitors / 250.0;
+        let mut want = 0.05 + visitors / 250.0 + self.port_car_boost();
         while want > 0.0 {
             if !chance(want.min(1.0)) {
                 break;
@@ -266,7 +266,14 @@ impl World {
             m.month_export += 1;
             m.month_export_rev += EXPORT_PRICE;
             let model = format!("{} Tourer", self.brand(i));
-            self.note_sale(i, EXPORT_PRICE, "a buyer from outside Eden".into(), model);
+            self.note_sale(i, EXPORT_PRICE, "a buyer from outside Eden".into(), model.clone());
+            let maker = self.civic.ventures.list[i].name.clone();
+            let cut = self.port_export(&model, &maker, 1, "cars", EXPORT_PRICE);
+            if cut > 0.0 {
+                if let Some(m) = self.civic.cars.makers.get_mut(&vid) {
+                    m.pending -= cut;
+                }
+            }
         }
 
         // Monthly: the export tally.

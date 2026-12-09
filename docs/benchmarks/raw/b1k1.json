@@ -1,0 +1,1484 @@
+{
+  "agents": 1000,
+  "cap_births": true,
+  "commit_p50": 18.599458,
+  "commit_p95": 54.277708000000004,
+  "commit_p99": 79.935459,
+  "db_bytes_after_ckpt": 758931456,
+  "db_bytes_end_before_ckpt": 758931456,
+  "dbstat": {
+    "event_kinds": [
+      [
+        "activity",
+        1403091,
+        95805715
+      ],
+      [
+        "small_talk",
+        530857,
+        62063811
+      ],
+      [
+        "bond",
+        209489,
+        18700563
+      ],
+      [
+        "purchase",
+        164107,
+        144352765
+      ],
+      [
+        "playful",
+        34375,
+        2190835
+      ],
+      [
+        "tease",
+        32181,
+        4047624
+      ],
+      [
+        "hobby_research",
+        6295,
+        623928
+      ],
+      [
+        "day_out",
+        6021,
+        774061
+      ],
+      [
+        "drunk",
+        4015,
+        321808
+      ],
+      [
+        "let_go",
+        3466,
+        283227
+      ],
+      [
+        "helped",
+        2573,
+        132675
+      ],
+      [
+        "mood_swing",
+        1829,
+        165762
+      ],
+      [
+        "drunk_flirt",
+        1820,
+        125143
+      ],
+      [
+        "cant_afford",
+        1807,
+        160850
+      ],
+      [
+        "cry",
+        1689,
+        153402
+      ],
+      [
+        "taught",
+        1190,
+        123984
+      ],
+      [
+        "job_rejected",
+        1180,
+        176294
+      ],
+      [
+        "creation",
+        1023,
+        164144
+      ],
+      [
+        "birthday",
+        1020,
+        84995
+      ],
+      [
+        "sympathy",
+        969,
+        78676
+      ],
+      [
+        "promotion",
+        928,
+        82385
+      ],
+      [
+        "loan_approved",
+        885,
+        189631
+      ],
+      [
+        "accident",
+        818,
+        69467
+      ],
+      [
+        "loan_overdue",
+        782,
+        84782
+      ],
+      [
+        "period",
+        735,
+        56312
+      ],
+      [
+        "good_deed",
+        727,
+        63180
+      ],
+      [
+        "illness",
+        719,
+        45187
+      ],
+      [
+        "bank_account",
+        718,
+        45858
+      ],
+      [
+        "case_filed",
+        605,
+        68640
+      ],
+      [
+        "verdict",
+        581,
+        125945
+      ],
+      [
+        "dined",
+        580,
+        84742
+      ],
+      [
+        "loan_repaid",
+        421,
+        40808
+      ],
+      [
+        "comfort",
+        388,
+        32485
+      ],
+      [
+        "period_late",
+        313,
+        19223
+      ],
+      [
+        "loan_rejected",
+        293,
+        57301
+      ],
+      [
+        "bar_fight",
+        285,
+        22981
+      ],
+      [
+        "job_change",
+        278,
+        47304
+      ],
+      [
+        "job_offer",
+        278,
+        29050
+      ],
+      [
+        "party_joined",
+        271,
+        17370
+      ],
+      [
+        "pub_arrest",
+        264,
+        25387
+      ],
+      [
+        "windfall",
+        250,
+        22278
+      ],
+      [
+        "gig",
+        240,
+        32789
+      ],
+      [
+        "declined",
+        231,
+        25669
+      ],
+      [
+        "bad_deed",
+        226,
+        25042
+      ],
+      [
+        "party",
+        205,
+        19856
+      ],
+      [
+        "jailed",
+        191,
+        12842
+      ],
+      [
+        "one_night_stand",
+        186,
+        16819
+      ],
+      [
+        "kiss",
+        166,
+        13840
+      ],
+      [
+        "released",
+        147,
+        5499
+      ],
+      [
+        "karma",
+        144,
+        14499
+      ],
+      [
+        "loan_default",
+        131,
+        14343
+      ],
+      [
+        "party_switch",
+        130,
+        13758
+      ],
+      [
+        "gift",
+        125,
+        8518
+      ],
+      [
+        "fight_stopped",
+        121,
+        19386
+      ],
+      [
+        "research_started",
+        116,
+        17267
+      ],
+      [
+        "lawyer_hired",
+        107,
+        7070
+      ],
+      [
+        "revenge",
+        107,
+        15166
+      ],
+      [
+        "product_launched",
+        106,
+        24521
+      ],
+      [
+        "rehab_admitted",
+        104,
+        16500
+      ],
+      [
+        "match",
+        101,
+        53911
+      ],
+      [
+        "biz_hired",
+        94,
+        11832
+      ],
+      [
+        "collaboration",
+        93,
+        7586
+      ],
+      [
+        "rehab_completed",
+        90,
+        6954
+      ],
+      [
+        "enrolled",
+        80,
+        9898
+      ],
+      [
+        "waited",
+        79,
+        10939
+      ],
+      [
+        "discovery",
+        65,
+        11866
+      ],
+      [
+        "product_created",
+        65,
+        18765
+      ],
+      [
+        "progress",
+        65,
+        7844
+      ],
+      [
+        "party_kiss",
+        63,
+        4810
+      ],
+      [
+        "love",
+        61,
+        6396
+      ],
+      [
+        "first_night",
+        60,
+        3816
+      ],
+      [
+        "land_bought",
+        58,
+        6206
+      ],
+      [
+        "speech",
+        58,
+        11006
+      ],
+      [
+        "contract",
+        55,
+        7688
+      ],
+      [
+        "business_founded",
+        54,
+        8760
+      ],
+      [
+        "hired",
+        53,
+        2793
+      ],
+      [
+        "heartbreak",
+        49,
+        3317
+      ],
+      [
+        "advert",
+        47,
+        8428
+      ],
+      [
+        "rejection",
+        44,
+        3126
+      ],
+      [
+        "product_rival",
+        41,
+        9614
+      ],
+      [
+        "relapse",
+        41,
+        2785
+      ],
+      [
+        "price_change",
+        40,
+        7472
+      ],
+      [
+        "skating_fall",
+        39,
+        2706
+      ],
+      [
+        "affair",
+        34,
+        2898
+      ],
+      [
+        "mind_growth",
+        34,
+        4605
+      ],
+      [
+        "theft_caught",
+        32,
+        4082
+      ],
+      [
+        "biz_invest",
+        30,
+        4337
+      ],
+      [
+        "smog",
+        30,
+        4876
+      ],
+      [
+        "air_clear",
+        29,
+        2375
+      ],
+      [
+        "cared_for",
+        27,
+        2194
+      ],
+      [
+        "party_fight",
+        24,
+        1832
+      ],
+      [
+        "campaign_ad",
+        22,
+        2147
+      ],
+      [
+        "hiking_day",
+        22,
+        4788
+      ],
+      [
+        "lab_note",
+        20,
+        2831
+      ],
+      [
+        "baby_plans",
+        19,
+        1908
+      ],
+      [
+        "campaign",
+        17,
+        1571
+      ],
+      [
+        "hiking_injury",
+        17,
+        1916
+      ],
+      [
+        "place_opened",
+        17,
+        2040
+      ],
+      [
+        "farm_founded",
+        16,
+        3082
+      ],
+      [
+        "omen",
+        16,
+        827
+      ],
+      [
+        "traffic_lights",
+        16,
+        2665
+      ],
+      [
+        "diagnosis",
+        15,
+        1797
+      ],
+      [
+        "venture_hired",
+        14,
+        1334
+      ],
+      [
+        "research_failed",
+        12,
+        2220
+      ],
+      [
+        "traffic_jam",
+        12,
+        1416
+      ],
+      [
+        "campaign_donation",
+        11,
+        1005
+      ],
+      [
+        "moved_out",
+        11,
+        2186
+      ],
+      [
+        "junction_crash",
+        10,
+        1148
+      ],
+      [
+        "idea_considered",
+        9,
+        1926
+      ],
+      [
+        "venture_progress",
+        9,
+        777
+      ],
+      [
+        "blackout",
+        8,
+        1342
+      ],
+      [
+        "day_trip",
+        8,
+        608
+      ],
+      [
+        "dropped_out",
+        8,
+        878
+      ],
+      [
+        "mill_report",
+        8,
+        832
+      ],
+      [
+        "power_restored",
+        8,
+        312
+      ],
+      [
+        "tech_hired",
+        8,
+        928
+      ],
+      [
+        "water_cut",
+        8,
+        2208
+      ],
+      [
+        "business_closed",
+        7,
+        379
+      ],
+      [
+        "festival",
+        7,
+        755
+      ],
+      [
+        "premises_cleared",
+        7,
+        638
+      ],
+      [
+        "donation",
+        6,
+        560
+      ],
+      [
+        "jealousy",
+        6,
+        975
+      ],
+      [
+        "mill_hired",
+        6,
+        470
+      ],
+      [
+        "rehab_left",
+        6,
+        440
+      ],
+      [
+        "research_handover",
+        6,
+        926
+      ],
+      [
+        "road_widened",
+        6,
+        603
+      ],
+      [
+        "signals_dark",
+        6,
+        744
+      ],
+      [
+        "water_hired",
+        6,
+        562
+      ],
+      [
+        "bus_added",
+        5,
+        532
+      ],
+      [
+        "dream",
+        5,
+        1732
+      ],
+      [
+        "idea_declined",
+        5,
+        882
+      ],
+      [
+        "mastery",
+        5,
+        364
+      ],
+      [
+        "skating",
+        5,
+        793
+      ],
+      [
+        "talent_show",
+        5,
+        449
+      ],
+      [
+        "acquisition",
+        4,
+        396
+      ],
+      [
+        "bus_crowded",
+        4,
+        476
+      ],
+      [
+        "candidate",
+        4,
+        533
+      ],
+      [
+        "cheating_discovered",
+        4,
+        444
+      ],
+      [
+        "engagement",
+        4,
+        303
+      ],
+      [
+        "fire",
+        4,
+        988
+      ],
+      [
+        "fire_hired",
+        4,
+        392
+      ],
+      [
+        "for_sale",
+        4,
+        291
+      ],
+      [
+        "idea_accepted",
+        4,
+        613
+      ],
+      [
+        "judge_appointed",
+        4,
+        349
+      ],
+      [
+        "laid_off",
+        4,
+        730
+      ],
+      [
+        "police_solved",
+        4,
+        718
+      ],
+      [
+        "restaurant_opened",
+        4,
+        467
+      ],
+      [
+        "road_repaved",
+        4,
+        368
+      ],
+      [
+        "theft",
+        4,
+        330
+      ],
+      [
+        "waste_hired",
+        4,
+        398
+      ],
+      [
+        "water_restored",
+        4,
+        172
+      ],
+      [
+        "argument",
+        3,
+        114
+      ],
+      [
+        "forgiven",
+        3,
+        168
+      ],
+      [
+        "mountain_rescue",
+        3,
+        529
+      ],
+      [
+        "negative_test",
+        3,
+        231
+      ],
+      [
+        "perks_chosen",
+        3,
+        541
+      ],
+      [
+        "port_progress",
+        3,
+        255
+      ],
+      [
+        "power_hired",
+        3,
+        292
+      ],
+      [
+        "property_cycle",
+        3,
+        436
+      ],
+      [
+        "property_steady",
+        3,
+        339
+      ],
+      [
+        "protest",
+        3,
+        631
+      ],
+      [
+        "railway_progress",
+        3,
+        191
+      ],
+      [
+        "school_contest_planned",
+        3,
+        474
+      ],
+      [
+        "signal_fault",
+        3,
+        357
+      ],
+      [
+        "staff_bonus",
+        3,
+        389
+      ],
+      [
+        "staff_perk",
+        3,
+        201
+      ],
+      [
+        "venture_opened",
+        3,
+        385
+      ],
+      [
+        "alliance",
+        2,
+        491
+      ],
+      [
+        "ascension",
+        2,
+        259
+      ],
+      [
+        "budget_recovered",
+        2,
+        286
+      ],
+      [
+        "budget_warning",
+        2,
+        509
+      ],
+      [
+        "business_for_sale",
+        2,
+        222
+      ],
+      [
+        "council_elected",
+        2,
+        1144
+      ],
+      [
+        "election_called",
+        2,
+        158
+      ],
+      [
+        "election_result",
+        2,
+        354
+      ],
+      [
+        "farm_hired",
+        2,
+        171
+      ],
+      [
+        "motion_failed",
+        2,
+        232
+      ],
+      [
+        "pitch_declined",
+        2,
+        203
+      ],
+      [
+        "port_exports",
+        2,
+        394
+      ],
+      [
+        "port_storm",
+        2,
+        200
+      ],
+      [
+        "river_frozen",
+        2,
+        305
+      ],
+      [
+        "sewer_expanded",
+        2,
+        268
+      ],
+      [
+        "ship_arrived",
+        2,
+        132
+      ],
+      [
+        "train_delayed",
+        2,
+        180
+      ],
+      [
+        "acting_mayor",
+        1,
+        101
+      ],
+      [
+        "bank_opened",
+        1,
+        110
+      ],
+      [
+        "breakup",
+        1,
+        63
+      ],
+      [
+        "budget_easing",
+        1,
+        253
+      ],
+      [
+        "budget_report",
+        1,
+        2865
+      ],
+      [
+        "bus_launched",
+        1,
+        505
+      ],
+      [
+        "car_exports",
+        1,
+        121
+      ],
+      [
+        "court_opened",
+        1,
+        76
+      ],
+      [
+        "cruise_ship",
+        1,
+        105
+      ],
+      [
+        "fire_founded",
+        1,
+        135
+      ],
+      [
+        "genesis",
+        1,
+        49
+      ],
+      [
+        "land_market",
+        1,
+        206
+      ],
+      [
+        "landfill_opened",
+        1,
+        110
+      ],
+      [
+        "law_passed",
+        1,
+        159
+      ],
+      [
+        "line_approved",
+        1,
+        216
+      ],
+      [
+        "line_opened",
+        1,
+        123
+      ],
+      [
+        "metro_approved",
+        1,
+        120
+      ],
+      [
+        "metro_progress",
+        1,
+        60
+      ],
+      [
+        "mill_reopened",
+        1,
+        161
+      ],
+      [
+        "no_confidence_failed",
+        1,
+        90
+      ],
+      [
+        "parties_formed",
+        1,
+        107
+      ],
+      [
+        "party_defection",
+        1,
+        174
+      ],
+      [
+        "perks_changed",
+        1,
+        161
+      ],
+      [
+        "pet",
+        1,
+        61
+      ],
+      [
+        "petition",
+        1,
+        140
+      ],
+      [
+        "police_founded",
+        1,
+        296
+      ],
+      [
+        "police_patrol",
+        1,
+        127
+      ],
+      [
+        "port_approved",
+        1,
+        227
+      ],
+      [
+        "port_opened",
+        1,
+        214
+      ],
+      [
+        "power_expanded",
+        1,
+        160
+      ],
+      [
+        "power_founded",
+        1,
+        208
+      ],
+      [
+        "rail_hired",
+        1,
+        99
+      ],
+      [
+        "railway_approved",
+        1,
+        161
+      ],
+      [
+        "railway_opened",
+        1,
+        201
+      ],
+      [
+        "river_thawed",
+        1,
+        103
+      ],
+      [
+        "road_built",
+        1,
+        134
+      ],
+      [
+        "tech_lab_opened",
+        1,
+        150
+      ],
+      [
+        "through_ice",
+        1,
+        133
+      ],
+      [
+        "tourism_approved",
+        1,
+        144
+      ],
+      [
+        "tourism_idea",
+        1,
+        276
+      ],
+      [
+        "tourism_opened",
+        1,
+        154
+      ],
+      [
+        "tourism_progress",
+        1,
+        66
+      ],
+      [
+        "tourism_record",
+        1,
+        124
+      ],
+      [
+        "town_loan",
+        1,
+        186
+      ],
+      [
+        "trail_hut",
+        1,
+        154
+      ],
+      [
+        "university_opened",
+        1,
+        105
+      ],
+      [
+        "waste_founded",
+        1,
+        257
+      ],
+      [
+        "water_expanded",
+        1,
+        147
+      ],
+      [
+        "water_founded",
+        1,
+        265
+      ],
+      [
+        "wedding",
+        1,
+        60
+      ]
+    ],
+    "tables": [
+      {
+        "bytes": 536936448,
+        "name": "events",
+        "pages": 131088,
+        "payload": 482618809
+      },
+      {
+        "bytes": 47321088,
+        "name": "events_world_year",
+        "pages": 11553,
+        "payload": 33920941
+      },
+      {
+        "bytes": 46120960,
+        "name": "events_kind",
+        "pages": 11260,
+        "payload": 34051021
+      },
+      {
+        "bytes": 34816000,
+        "name": "relationships",
+        "pages": 8500,
+        "payload": 17612390
+      },
+      {
+        "bytes": 30285824,
+        "name": "events_actor",
+        "pages": 7394,
+        "payload": 19001763
+      },
+      {
+        "bytes": 27103232,
+        "name": "events_place",
+        "pages": 6617,
+        "payload": 16572664
+      },
+      {
+        "bytes": 26038272,
+        "name": "events_target",
+        "pages": 6357,
+        "payload": 16124069
+      },
+      {
+        "bytes": 4853760,
+        "name": "sqlite_autoindex_relationships_1",
+        "pages": 1185,
+        "payload": 3396427
+      },
+      {
+        "bytes": 4202496,
+        "name": "agents",
+        "pages": 1026,
+        "payload": 3021891
+      },
+      {
+        "bytes": 765952,
+        "name": "world",
+        "pages": 187,
+        "payload": 755518
+      },
+      {
+        "bytes": 450560,
+        "name": "llm_calls",
+        "pages": 110,
+        "payload": 384619
+      },
+      {
+        "bytes": 20480,
+        "name": "businesses",
+        "pages": 5,
+        "payload": 12814
+      },
+      {
+        "bytes": 4096,
+        "name": "sqlite_sequence",
+        "pages": 1,
+        "payload": 13
+      },
+      {
+        "bytes": 4096,
+        "name": "sqlite_schema",
+        "pages": 1,
+        "payload": 2085
+      },
+      {
+        "bytes": 4096,
+        "name": "sqlite_autoindex_world_1",
+        "pages": 1,
+        "payload": 108
+      },
+      {
+        "bytes": 4096,
+        "name": "llm_agent",
+        "pages": 1,
+        "payload": 460
+      }
+    ]
+  },
+  "jobs_ms_total": 4.027943,
+  "jobs_run": 57,
+  "lag_p50": 9671.865833,
+  "lag_p95": 53784.015791,
+  "lag_p99": 53784.015791,
+  "mock_jobs": true,
+  "msg_bytes": {
+    "agent": {
+      "bytes": 303841669,
+      "count": 124400
+    },
+    "event": {
+      "bytes": 429806200,
+      "count": 2425274
+    },
+    "llm": {
+      "bytes": 377441,
+      "count": 86
+    },
+    "relationship": {
+      "bytes": 0,
+      "count": 786566
+    },
+    "world.bank": {
+      "bytes": 6098170,
+      "count": 121
+    },
+    "world.civic": {
+      "bytes": 215107463,
+      "count": 621
+    },
+    "world.places": {
+      "bytes": 420818,
+      "count": 121
+    },
+    "world.products": {
+      "bytes": 2734071,
+      "count": 121
+    },
+    "world.projects": {
+      "bytes": 7192289,
+      "count": 210
+    },
+    "world.store_revenue": {
+      "bytes": 20463,
+      "count": 121
+    },
+    "world.tech": {
+      "bytes": 17640,
+      "count": 210
+    },
+    "world.tokens_used": {
+      "bytes": 121,
+      "count": 121
+    },
+    "world.year": {
+      "bytes": 2179,
+      "count": 121
+    }
+  },
+  "per_year": [
+    {
+      "alive": 1023,
+      "batches": 5091,
+      "commit_max": 366.53324999999995,
+      "commit_p50": 17.226875,
+      "commit_p95": 53.22275,
+      "commit_p99": 66.55066699999999,
+      "db_bytes": 559689728,
+      "drain_ms": 10003.116417,
+      "events_per_wall_s": 21625.82093097754,
+      "events_total": 2425274,
+      "events_year": 2425274,
+      "jobs_ms_total": 4.027943,
+      "lag_max": 31452.099958000003,
+      "lag_p50": 5644.469125,
+      "lag_p95": 31452.099958000003,
+      "msgs": 2525014,
+      "msgs_per_batch": 495.97603614221174,
+      "tick_db_ms_mean": 0.9243489711271515,
+      "tick_db_share": 0.01629879908030488,
+      "tick_ms_mean": 56.71270420433093,
+      "ticks": 1801,
+      "wal_bytes": 7193552,
+      "wal_max": 7193552,
+      "wall_s": 112.1471415,
+      "writer_busy_share": 0.9982615342986674,
+      "year": 1.0
+    }
+  ],
+  "reads": [
+    {
+      "queries": {
+        "agent history all-time (actor/target, no limit)": {
+          "open_p50": 0.094333,
+          "open_p95": 0.10433300000000001,
+          "q_max": 3.4101660000000003,
+          "q_p50": 0.14175000000000001,
+          "q_p95": 3.4101660000000003,
+          "rows": 3181
+        },
+        "agent_events+shop_items [/agents/{id}]": {
+          "open_p50": 0.205791,
+          "open_p95": 1.101542,
+          "q_max": 1301.9693750000001,
+          "q_p50": 288.530208,
+          "q_p95": 1301.9693750000001,
+          "rows": 46
+        },
+        "conversations(since=0,limit=2000) [/conversations]": {
+          "open_p50": 0.15725,
+          "open_p95": 0.483209,
+          "q_max": 8.583291,
+          "q_p50": 5.2079580000000005,
+          "q_p95": 8.583291,
+          "rows": 2000
+        },
+        "events_at(place,120) [/place/{id}]": {
+          "open_p50": 0.142458,
+          "open_p95": 0.448125,
+          "q_max": 0.822875,
+          "q_p50": 0.47162499999999996,
+          "q_p95": 0.822875,
+          "rows": 120
+        },
+        "events_of_kinds(20 kinds,limit=1000) [/events?kinds=]": {
+          "open_p50": 0.12629100000000001,
+          "open_p95": 1.488,
+          "q_max": 308.57649999999995,
+          "q_p50": 1.301834,
+          "q_p95": 308.57649999999995,
+          "rows": 499
+        },
+        "llm_stats [/status]": {
+          "open_p50": 0.109708,
+          "open_p95": 0.245083,
+          "q_max": 10.4485,
+          "q_p50": 0.08158299999999999,
+          "q_p95": 10.4485,
+          "rows": 83
+        },
+        "map_events(1 day) [/map/events]": {
+          "open_p50": 0.27599999999999997,
+          "open_p95": 0.475209,
+          "q_max": 0.368708,
+          "q_p50": 0.093958,
+          "q_p95": 0.368708,
+          "rows": 0
+        },
+        "place_timeline(activity=false)": {
+          "open_p50": 0.248875,
+          "open_p95": 0.320584,
+          "q_max": 70.797417,
+          "q_p50": 8.1595,
+          "q_p95": 70.797417,
+          "rows": 80
+        },
+        "place_timeline(activity=true) [/place/{id}/timeline]": {
+          "open_p50": 0.157417,
+          "open_p95": 0.531083,
+          "q_max": 1.660833,
+          "q_p50": 0.699584,
+          "q_p95": 1.660833,
+          "rows": 80
+        },
+        "recent_arrival_counts(1 day) [/map/traffic]": {
+          "open_p50": 0.255375,
+          "open_p95": 4.139125,
+          "q_max": 8338.912042,
+          "q_p50": 1221.3939169999999,
+          "q_p95": 8338.912042,
+          "rows": 0
+        },
+        "recent_items_by_place [/shops]": {
+          "open_p50": 0.207458,
+          "open_p95": 0.257709,
+          "q_max": 337.226209,
+          "q_p50": 237.56745800000002,
+          "q_p95": 337.226209,
+          "rows": 139
+        },
+        "search_events(no match) [/search]": {
+          "open_p50": 0.21470899999999998,
+          "open_p95": 0.358875,
+          "q_max": 4227.772208,
+          "q_p50": 781.294208,
+          "q_p95": 4227.772208,
+          "rows": 0
+        }
+      },
+      "year": 1.0
+    }
+  ],
+  "tick_db_ms_total": 1664.752497,
+  "tick_ms_mean": 56.71270420433093,
+  "tick_ms_p95": 167.0545,
+  "tick_ms_p99": 264.20404199999996,
+  "tick_secs": 2.0,
+  "ticks": 1801,
+  "time_scale": 1.0,
+  "wal_bytes_end": 3353667672,
+  "wall_s": 169.101587375,
+  "years": 1.0
+}

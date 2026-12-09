@@ -5,6 +5,9 @@ import { CourtBlock, Loading, PoliticsBlock, StocksBlock, TransitBlock, kindIcon
 import { ElectionBlock } from './Election.jsx';
 import { VentureDetail } from './Ventures.jsx';
 import { BizProducts } from './Products.jsx';
+import { eventKind } from '../ui/Discovery.jsx';
+import { SaveToCollection } from '../ui/Collections.jsx';
+import { ShareLink } from '../ui/ReturnVisit.jsx';
 import Interior from '../interior/Interior.jsx';
 import { BoardButtons } from './Vehicle.jsx';
 
@@ -76,12 +79,42 @@ function School({ s }) {
   );
 }
 
+function PlaceTimeline({ place, activity, setActivity }) {
+  const w = useWorld();
+  const data = useApi('/place/' + place.id + '/timeline' + (activity ? '?activity=true' : ''), 10000);
+  const staff = place.staff || [];
+
+  return <section className="place-timeline" aria-labelledby="place-timeline-title">
+    <h2 id="place-timeline-title">At this place</h2>
+    <div className="discovery-actions">
+      <button aria-pressed={!activity} onClick={() => setActivity(false)}>Timeline</button>
+      <button aria-pressed={activity} onClick={() => setActivity(true)}>Recent arrivals</button>
+    </div>
+    {staff.length > 0 && <section>
+      <h3>Current staff</h3>
+      <div className="discovery-actions">{staff.map(person => (
+        <button key={person.id} onClick={() => w.openPerson(person.id)}>{person.name}</button>
+      ))}</div>
+    </section>}
+    {!data ? <p role="status">Loading place history…</p>
+      : data.ok === false ? <p role="status">Place history is unavailable.</p>
+      : !data.events.length ? <p className="dim">{activity ? 'No arrivals recorded here yet.' : 'No milestones recorded here yet.'}</p>
+      : <ol>{data.events.map(event => (
+        <li key={event.id}>
+          <button onClick={() => w.openStory(event)}>{event.text}
+            <small>Year {event.world_year.toFixed(2)} · {activity ? 'Arrival' : eventKind(event.kind)}</small>
+          </button>
+        </li>
+      ))}</ol>}
+  </section>;
+}
+
 /** Stand inside a building, unseen: who is here, what is said, how the place is doing. */
-export function Inside({ id }) {
+export function Inside({ id, view, activity, updatePlaceView }) {
   const w = useWorld();
   const d = useApi('/place/' + id, 5000);
   const [tab, setTab] = useState(null);
-  const [view, setView] = useState('3d');
+  const setView = placeView => updatePlaceView({ placeView });
   if (!d || !d.ok) return d && !d.ok ? <div className="board"><div className="dim pad">That place is not there any more.</div></div> : <Loading />;
   const x = d.extra || {}, here = d.here || [];
   const sections = [];
@@ -101,13 +134,15 @@ export function Inside({ id }) {
     <div className="board">
       <div className="place-head">
         <h1>{kindIcon(d.kind)} {d.name} <small>{d.kind} · {String(hh).padStart(2, '0')}:{String(mm).padStart(2, '0')} · {yr(d.year)}</small></h1>
+        <ShareLink view="place" id={id} />
+        <SaveToCollection kind="place" id={id} title={d.name} />
         <span className="dim">👻 you are here, unseen</span>
-        <div className="seg small inline"><button className={view === '3d' ? 'on' : ''} onClick={() => setView('3d')}>🏢 walk inside</button><button className={view === 'records' ? 'on' : ''} onClick={() => setView('records')}>📋 records</button></div>
+        <div className="seg small inline"><button className={view === '3d' ? 'on' : ''} onClick={() => setView('3d')}>🏢 walk inside</button><button className={view === 'records' ? 'on' : ''} onClick={() => setView('records')}>📋 records</button><button className={view === 'history' ? 'on' : ''} onClick={() => setView('history')}>At this place</button></div>
         <button onClick={() => w.showOnMap(id)}>show on the map</button>
         {x.owner !== undefined && <button onClick={() => w.act('/sell/' + id, {}, 'Put up for sale.')}>🏷 put up for sale</button>}
       </div>
       <BoardButtons role={d.role} />
-      {view === '3d' ? <Interior d={d} role={d.role} /> : <div className="board-cols three">
+      {view === '3d' ? <Interior d={d} role={d.role} /> : view === 'history' ? <PlaceTimeline place={d} activity={activity} setActivity={activity => updatePlaceView({ activity })} /> : <div className="board-cols three">
         <div className="board-side">
           <Card title={`🪑 Here now · ${here.length}`} className="scroll">
             {here.length === 0 && <Line dim>Nobody — the lights are off.</Line>}

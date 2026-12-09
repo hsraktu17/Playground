@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { rebuild, updatePlaces, tick, setNight, setOverlay, setSeason, setTransit, structureKey, ROLE_TAG, LANDMARK, clamp, folk, doing, inTheAir, headline, inPast } from '../city/engine.js';
+import { rebuild, updatePlaces, tick, setNight, setOverlay, setSeason, setTransit, structureKey, ROLE_TAG, LANDMARK, clamp, folk, doing, inTheAir, headline, inPast, groundAt, isWater, footAt } from '../city/engine.js';
 
 const GOLD = 0xffd75a;
 const FOV_K = 0.77; // how much of the distance the 42° camera sees top to bottom
 
 /** The town, its light, the two cameras (3D orbit, 2D plan) and everything that moves. */
-export default function Scene({ places, transit, mode, sky, overlay, selected, onSelect, onHover, labelsEl, who, follow, onPerson, onBoard, story }) {
+export default function Scene({ places, transit, mode, sky, overlay, selected, mapFocus, onSelect, onHover, labelsEl, who, follow, onPerson, onBoard, story, walk, onEnter, active }) {
   const { gl, scene, set, size } = useThree();
 
   // The town is rebuilt only when it really changes; people moving about just updates it.
@@ -126,6 +126,8 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
     let down = null, last = 0;
     const onDown = e => { down = [e.clientX, e.clientY]; };
     const onUp = e => {
+      if (W.current?.grab) { W.current.grab = false; down = null; return; }   // that click just took the cursor
+      if (document.pointerLockElement === el) { const r = el.getBoundingClientRect(); e = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }; down = [e.clientX, e.clientY]; }
       if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) {
         const w = person(e);
         const b = !w && boarding(e);
@@ -136,6 +138,7 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
       down = null;
     };
     const onMove = e => {
+      if (document.pointerLockElement === el) return;
       const now = performance.now();
       if (now - last < 70 || e.buttons) return;
       last = now;
@@ -160,29 +163,146 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
     };
   }, [gl, rig, city, onSelect, onHover, onPerson, onBoard]);
 
+  // On foot: walk the streets, the hills and the beaches at eye level. WASD or the arrows to walk (shift to run),
+  // drag to look around. You can't walk into the Danube or the sea.
+  const W = useRef(null), lastWalk = useRef(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  useEffect(() => {
+    if (active) {
+      if (W.current) W.current.entered = false;
+    } else {
+      W.current?.keys.clear();
+      if (W.current) W.current.drag = null;
+      if (document.pointerLockElement === gl.domElement) document.exitPointerLock?.();
+    }
+  }, [active, gl]);
+  // The walls you bump into: every solid part of every building, as boxes on the ground plan.
+  const walls = useMemo(() => {
+    const grid = new Map(), G = 32, b = new THREE.Box3();
+    for (const l of city.plan.lots) {
+      if (!l.group) continue;
+      l.group.updateWorldMatrix(true, true);
+      l.group.traverse(o => {
+        if (!o.isMesh || o.isInstancedMesh) return;
+        b.setFromObject(o);
+        if (b.max.y - b.min.y < 2.2 || b.min.y > (l.y || 0) + 2.5 || b.max.x - b.min.x > 400) return;
+        const w = { x0: b.min.x - 0.35, x1: b.max.x + 0.35, z0: b.min.z - 0.35, z1: b.max.z + 0.35, lot: l };
+        for (let i = Math.floor(w.x0 / G); i <= Math.floor(w.x1 / G); i++) for (let j = Math.floor(w.z0 / G); j <= Math.floor(w.z1 / G); j++) {
+          const k = i + ',' + j; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(w);
+        }
+      });
+    }
+    return (x, z) => (grid.get(Math.floor(x / G) + ',' + Math.floor(z / G)) || []).find(w => !w.lot.hidden && x > w.x0 && x < w.x1 && z > w.z0 && z < w.z1);
+  }, [city]);
+  useEffect(() => {
+    const { persp, orbit } = rig;
+    if (!walk || mode !== '3d') return;
+    const tg = orbit.target, dir = new THREE.Vector3().subVectors(tg, persp.position);
+    let x = tg.x, z = tg.z;
+    if (isWater(x, z)) {   // start from the nearest dry ground
+      outer: for (let r = 4; r < 400; r += 4) for (let a = 0; a < 16; a++) { const nx = tg.x + Math.cos(a * Math.PI / 8) * r, nz = tg.z + Math.sin(a * Math.PI / 8) * r; if (!isWater(nx, nz)) { x = nx; z = nz; break outer; } }
+    }
+    let yaw = Math.atan2(dir.x, dir.z);
+    const lw = lastWalk.current;
+    if (lw && Math.hypot(lw.x - tg.x, lw.z - tg.z) < 6) { x = lw.x; z = lw.z; yaw = lw.yaw + Math.PI; }   // back out of the door you went in by
+    W.current = { x, z, yaw, pitch: -0.05, keys: new Set(), drag: null, push: 0 };
+    orbit.enabled = false;
+    persp.near = 0.25; persp.updateProjectionMatrix();
+    fly.current = null;
+    const el = gl.domElement;
+    const MOVE = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'shift', 'q', 'e']);
+    const kd = e => { const k = e.key.toLowerCase(); if (activeRef.current && MOVE.has(k) && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) { W.current?.keys.add(k); e.preventDefault(); } };
+    const ku = e => W.current?.keys.delete(e.key.toLowerCase());
+    const blur = () => W.current?.keys.clear();
+    // Click the city to take the cursor: then just move the mouse to look around (Esc gives it back).
+    const locked = () => document.pointerLockElement === el;
+    const pd = e => { if (!W.current) return; if (!locked()) { W.current.drag = [e.clientX, e.clientY]; W.current.grab = true; el.requestPointerLock?.()?.catch?.(() => {}); } };
+    const pm = e => {
+      const w = W.current; if (!w) return;
+      if (locked()) { w.yaw -= e.movementX * 0.0028; w.pitch = clamp(w.pitch - e.movementY * 0.0024, -1.2, 1.1); return; }
+      if (!w.drag) return;
+      w.yaw -= (e.clientX - w.drag[0]) * 0.005; w.pitch = clamp(w.pitch - (e.clientY - w.drag[1]) * 0.004, -1.2, 1.1); w.drag = [e.clientX, e.clientY];
+    };
+    const pu = () => { if (W.current) W.current.drag = null; };
+    window.addEventListener('keydown', kd, true); window.addEventListener('keyup', ku); window.addEventListener('blur', blur);
+    el.addEventListener('pointerdown', pd); window.addEventListener('pointermove', pm); window.addEventListener('pointerup', pu);
+    return () => {
+      window.removeEventListener('keydown', kd, true); window.removeEventListener('keyup', ku); window.removeEventListener('blur', blur);
+      el.removeEventListener('pointerdown', pd); window.removeEventListener('pointermove', pm); window.removeEventListener('pointerup', pu);
+      // Back up into the sky, looking at where you stood.
+      const w = W.current; W.current = null;
+      if (locked()) document.exitPointerLock?.();
+      if (w) lastWalk.current = { x: w.x, z: w.z, yaw: w.yaw };
+      persp.near = 2; persp.updateProjectionMatrix();
+      if (w) {
+        const gy = groundAt(w.x, w.z);
+        orbit.target.set(w.x, gy, w.z);
+        persp.position.set(w.x - Math.sin(w.yaw) * 90, gy + 70, w.z - Math.cos(w.yaw) * 90);
+      }
+      orbit.enabled = rig.mode === '3d';
+      orbit.update();
+    };
+  }, [walk, mode, rig, gl]);
+
   // The selected plot: fly to it, frame it in gold.
   const lot = useMemo(() => city.plan.lots.find(l => l.p.id === selected), [city, selected]);
   useEffect(() => {
     if (lot) fly.current = { x: lot.x, y: lot.y + lot.height * 0.4, z: lot.z, t: 0 };
-  }, [lot]);
+  }, [lot, mapFocus]);
 
   // The person you picked: come in close, then stay with them wherever they walk.
   const closeIn = useRef(false), mark = useRef();
-  useEffect(() => { closeIn.current = who != null; }, [who]);
+  useEffect(() => {
+    closeIn.current = who != null;
+    if (who != null) fly.current = null;
+  }, [who, mapFocus]);
 
   const told = useRef(null), cut = useRef(-99), sunAt = useRef(0.42);
   const sun = useRef(), arrow = useRef(), stamp = useRef(0);
-  useFrame(state => {
+  useFrame((state, delta) => {
     const t = state.clock.elapsedTime, ctl = mode === '3d' ? rig.orbit : rig.pan, cam = mode === '3d' ? rig.persp : rig.ortho, tg = ctl.target;
     tick(t);
     { const d = (globalThis.__eden ||= { n: 0, t0: t }); d.frames = (d.frames || 0) + 1; if (d.frames <= 3) d['frame' + d.frames] = Math.round(performance.now()); if (++d.n >= 60) { Object.assign(d, { fps: Math.round(d.n / (t - d.t0)), calls: gl.info.render.calls, triangles: gl.info.render.triangles, n: 0, t0: t }); } }   // for the curious, in the console
+    const wk = W.current;
+    if (wk && !wk.entered) {
+      const k = wk.keys;
+      // Small steps, so a slow frame still covers the right distance without tunnelling through walls.
+      for (let rem = Math.min(delta, 0.3); rem > 1e-4; rem -= 0.04) { const dt = Math.min(rem, 0.04);
+      const fwd = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0);
+      const side = (k.has('d') ? 1 : 0) - (k.has('a') ? 1 : 0);
+      wk.yaw += ((k.has('arrowleft') || k.has('q') ? 1 : 0) - (k.has('arrowright') || k.has('e') ? 1 : 0)) * 1.8 * dt;
+      if (fwd || side) {
+        const sp = (k.has('shift') ? 34 : 11) * dt, sx = Math.sin(wk.yaw), cz = Math.cos(wk.yaw);
+        const nx = wk.x + (sx * fwd - cz * side) * sp, nz = wk.z + (cz * fwd + sx * side) * sp;
+        const inWall = walls(wk.x, wk.z);   // started inside one: let them walk out
+        const ok = (x, z) => { if (isWater(x, z)) return false; const h = walls(x, z); return !h || h === inWall; };
+        const hit = walls(nx, nz);
+        if (ok(nx, nz)) { wk.x = nx; wk.z = nz; wk.push = Math.max(0, wk.push - dt); }
+        else if (ok(nx, wk.z)) wk.x = nx;   // slide along the shore or the wall
+        else if (ok(wk.x, nz)) wk.z = nz;
+        // Keep walking into a building and you go inside.
+        if (hit && hit !== inWall && fwd > 0 && hit.lot.p?.id != null && onEnter) {
+          wk.push += dt;
+          if (wk.push > 0.45 && !wk.entered) { wk.push = 0; wk.keys.clear(); wk.entered = true; onEnter(hit.lot.p.id); }
+        }
+      } else wk.push = Math.max(0, wk.push - dt);
+      }
+      const gy = footAt(wk.x, wk.z) + 1.7;
+      cam.position.y += (gy - cam.position.y) * (Math.abs(gy - cam.position.y) > 30 ? 1 : 0.35);
+      cam.position.x = wk.x; cam.position.z = wk.z;
+      const cp = Math.cos(wk.pitch);
+      tg.set(wk.x + Math.sin(wk.yaw) * cp * 30, cam.position.y + Math.sin(wk.pitch) * 30, wk.z + Math.cos(wk.yaw) * cp * 30);
+      cam.lookAt(tg);
+      if (globalThis.__eden) { globalThis.__eden.walk = { x: Math.round(wk.x), z: Math.round(wk.z), y: +cam.position.y.toFixed(1), yaw: +wk.yaw.toFixed(2) }; }
+    }
     // The story camera: whenever something big happens, go and look (unless you are following somebody).
     const h = headline();
-    if (h && h.id !== told.current) {
+    if (h && h.id !== told.current && !wk) {
       if (!story || (who != null && follow)) told.current = h.id;
       else if (t - cut.current > 6) { told.current = h.id; cut.current = t; fly.current = { x: h.x, y: h.y, z: h.z, t: 0, near: true }; }
     }
-    if (fly.current) {
+    if (fly.current && !wk) {
       if (fly.current.near && mode === '3d') { const d = cam.position.distanceTo(tg); if (d > 260) cam.position.sub(tg).multiplyScalar(0.965).add(tg); }
       const f = fly.current, k = 0.12, dx = (f.x - tg.x) * k, dy = mode === '3d' ? (f.y - tg.y) * k : 0, dz = (f.z - tg.z) * k;
       tg.x += dx; tg.y += dy; tg.z += dz;
@@ -190,22 +310,23 @@ export default function Scene({ places, transit, mode, sky, overlay, selected, o
       if ((f.t += f.near ? 0.02 : 0.04) > 1.6) fly.current = null;
     }
     const me = who != null ? folk.get(who) : null;
-    if (me && follow) {
+    if (me && !me.gone && (follow || closeIn.current) && !wk) {
       const k = 0.1, dx = (me.px - tg.x) * k, dy = mode === '3d' ? (me.y - tg.y) * k : 0, dz = (me.pz - tg.z) * k;
       tg.x += dx; tg.y += dy; tg.z += dz;
       cam.position.x += dx; cam.position.y += dy; cam.position.z += dz;
       if (closeIn.current && mode === '3d') {
         const d = cam.position.distanceTo(tg);
-        if (d > 150) cam.position.sub(tg).multiplyScalar(Math.max(140 / d, 0.95)).add(tg); else closeIn.current = false;
+        if (d > 150) cam.position.sub(tg).multiplyScalar(Math.max(140 / d, 0.95)).add(tg);
+        else if (Math.hypot(dx, dy, dz) < 0.1) closeIn.current = false;
       } else if (closeIn.current) {
-        if (rig.ortho.zoom < 3.5) { rig.ortho.zoom = Math.min(3.6, rig.ortho.zoom * 1.05); rig.ortho.updateProjectionMatrix(); } else closeIn.current = false;
+        if (rig.ortho.zoom < 3.5) { rig.ortho.zoom = Math.min(3.6, rig.ortho.zoom * 1.05); rig.ortho.updateProjectionMatrix(); } else if (Math.hypot(dx, dz) < 0.1) closeIn.current = false;
       }
     }
     if (mark.current) {
       mark.current.visible = !!me;
       if (me) { mark.current.position.set(me.px, me.y + (me.shown ? 4.6 : 2) + Math.sin(t * 3) * 0.35, me.pz); mark.current.rotation.y = t * 1.5; }
     }
-    ctl.update();
+    if (!wk) ctl.update();
     if (arrow.current && lot) {
       arrow.current.position.y = lot.height + 7 + Math.sin(t * 3) * 1.2;
       arrow.current.rotation.y = t;

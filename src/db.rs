@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_actor ON events(actor);
 CREATE INDEX IF NOT EXISTS events_target ON events(target);
 CREATE INDEX IF NOT EXISTS events_kind ON events(kind);
+CREATE INDEX IF NOT EXISTS events_place ON events(place);
+CREATE INDEX IF NOT EXISTS events_world_year ON events(world_year);
 CREATE TABLE IF NOT EXISTS llm_calls (
   id INTEGER PRIMARY KEY AUTOINCREMENT, real_ts TEXT NOT NULL, agent_id INTEGER NOT NULL,
   model TEXT NOT NULL, effort TEXT NOT NULL, purpose TEXT NOT NULL,
@@ -99,9 +101,11 @@ impl Writer {
                         }
                     }
                     let mut acks = Vec::new();
+                    let (n, t0) = (batch.len(), std::time::Instant::now());
                     if let Err(e) = write_batch(&mut conn, batch, &mut acks) {
                         eprintln!("[db] write error: {e}");
                     }
+                    metrics::batch(n, t0.elapsed());
                     for a in acks {
                         let _ = a.send(());
                     }
@@ -131,22 +135,27 @@ fn write_batch(conn: &mut Connection, batch: Vec<DbMsg>, acks: &mut Vec<mpsc::Se
     for m in batch {
         match m {
             DbMsg::Event(e) => {
+                let data = e.data.to_string();
+                metrics::bytes("event", e.text.len() + data.len() + e.real_ts.len() + e.kind.len());
                 tx.execute(
                     "INSERT OR REPLACE INTO events (id, world_year, real_ts, kind, actor, target, place, text, data) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![e.id as i64, e.world_year, e.real_ts, e.kind, e.actor as i64, e.target.map(|t| t as i64), e.place, e.text, e.data.to_string()],
+                    params![e.id as i64, e.world_year, e.real_ts, e.kind, e.actor as i64, e.target.map(|t| t as i64), e.place, e.text, data],
                 )?;
             }
             DbMsg::Agent(a) => {
+                let json = serde_json::to_string(&*a)?;
+                metrics::bytes("agent", json.len());
                 tx.execute(
                     "INSERT OR REPLACE INTO agents (id, name, gender, tier, capability, status, age_years, generation, created_by, json, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                     params![
                         a.id as i64, a.name, a.gender.to_string(), a.tier.to_string(), a.capability.to_string(),
                         format!("{:?}", a.status).to_lowercase(), a.age_years, a.generation, a.created_by as i64,
-                        serde_json::to_string(&*a)?, now
+                        json, now
                     ],
                 )?;
             }
             DbMsg::Relationship(r) => {
+                metrics::bytes("relationship", 0);
                 tx.execute(
                     "INSERT OR REPLACE INTO relationships (a, b, bond, affinity, romance, trust, interactions, since_year) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
                     params![r.a as i64, r.b as i64, serde_json::to_value(r.bond)?.as_str().unwrap_or(""), r.affinity, r.romance, r.trust, r.interactions, r.since_year],
@@ -159,9 +168,13 @@ fn write_batch(conn: &mut Connection, batch: Vec<DbMsg>, acks: &mut Vec<mpsc::Se
                 )?;
             }
             DbMsg::World(k, v) => {
+                if metrics::on() {
+                    metrics::bytes(&format!("world.{k}"), v.len());
+                }
                 tx.execute("INSERT OR REPLACE INTO world (key, value) VALUES (?1, ?2)", params![k, v])?;
             }
             DbMsg::Llm(c) => {
+                metrics::bytes("llm", c.system_prompt.len() + c.prompt.len() + c.response.as_ref().map_or(0, |r| r.len()));
                 tx.execute(
                     "INSERT INTO llm_calls (real_ts, agent_id, model, effort, purpose, system_prompt, prompt, response, input_tokens, output_tokens, cost_usd, latency_ms, ok, error) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                     params![now, c.agent_id as i64, c.model, c.effort, c.purpose, c.system_prompt, c.prompt, c.response, c.input_tokens, c.output_tokens, c.cost_usd, c.latency_ms, c.ok as i32, c.error],
@@ -228,6 +241,14 @@ pub fn load(conn: &Connection) -> Result<Snapshot> {
     }
     let max_event_id: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))?;
     Ok(Snapshot { world, agents, relationships, businesses, max_event_id: max_event_id as u64 })
+}
+
+pub fn event_by_id(conn: &Connection, id: u64) -> Result<Event> {
+    Ok(conn.query_row(
+        "SELECT id, world_year, real_ts, kind, actor, target, place, text, data FROM events WHERE id = ?1",
+        [id as i64],
+        row_to_event,
+    )?)
 }
 
 pub fn agent_events(conn: &Connection, id: AgentId, limit: u32) -> Result<Vec<Event>> {
@@ -315,6 +336,59 @@ pub fn events_at(conn: &Connection, place: u32, limit: u32) -> Result<Vec<Event>
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+pub fn place_timeline(conn: &Connection, place: u32, activity: bool) -> Result<Vec<Event>> {
+    let mut st = conn.prepare(
+        "SELECT id, world_year, real_ts, kind, actor, target, place, text, data
+         FROM events WHERE place = ?1 AND (
+           (?2 AND kind = 'activity' AND (
+             SELECT previous.place FROM events previous
+             WHERE previous.actor = events.actor AND previous.kind = 'activity' AND previous.id < events.id
+             ORDER BY previous.id DESC LIMIT 1
+           ) IS NOT events.place) OR
+           (NOT ?2 AND kind NOT IN ('activity', 'purchase', 'small_talk', 'speech', 'playful', 'tease', 'bond'))
+         ) ORDER BY id DESC LIMIT 80",
+    )?;
+    let rows = st.query_map(params![place, activity], row_to_event)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn map_events(conn: &Connection, start: f64, end: f64, place_ids: Option<&[u32]>) -> Result<Vec<Event>> {
+    let places = place_ids.map(serde_json::to_string).transpose()?;
+    let mut st = conn.prepare(
+        "SELECT id, world_year, real_ts, kind, actor, target, place, text, data
+         FROM events WHERE world_year > ?1 AND world_year <= ?2 AND place IS NOT NULL
+         AND (?3 IS NULL OR place IN (SELECT value FROM json_each(?3)))
+         AND kind NOT IN ('activity', 'purchase', 'small_talk', 'playful', 'tease', 'bond')
+         ORDER BY id DESC LIMIT 500",
+    )?;
+    let rows = st.query_map(params![start, end, places], row_to_event)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn recent_arrival_counts(conn: &Connection, since: f64) -> Result<Vec<(u32, u32)>> {
+    let mut st = conn.prepare(
+        "SELECT place, COUNT(*) FROM events
+         WHERE world_year > ?1 AND place IS NOT NULL AND kind = 'activity' AND (
+           SELECT previous.place FROM events previous WHERE previous.actor = events.actor
+           AND previous.kind = 'activity' AND previous.id < events.id ORDER BY previous.id DESC LIMIT 1
+         ) IS NOT events.place GROUP BY place",
+    )?;
+    let rows = st.query_map([since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn search_events(conn: &Connection, query: &str, people: &[AgentId], places: &[u32]) -> Result<Vec<Event>> {
+    let mut st = conn.prepare(
+        "SELECT id, world_year, real_ts, kind, actor, target, place, text, data
+         FROM events WHERE kind NOT IN ('activity', 'purchase', 'small_talk') AND (
+           instr(lower(text), ?1) > 0 OR actor IN (SELECT value FROM json_each(?2))
+           OR target IN (SELECT value FROM json_each(?2)) OR place IN (SELECT value FROM json_each(?3))
+         ) ORDER BY id DESC LIMIT 30",
+    )?;
+    let rows = st.query_map(params![query, serde_json::to_string(people)?, serde_json::to_string(places)?], row_to_event)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Latest events of the given kinds (validated: [a-z_] only).
 pub fn events_of_kinds(conn: &Connection, kinds: &[String], limit: u32) -> Result<Vec<Event>> {
     let list: Vec<String> = kinds.iter().filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')).map(|k| format!("'{k}'")).collect();
@@ -329,4 +403,69 @@ pub fn events_of_kinds(conn: &Connection, kinds: &[String], limit: u32) -> Resul
     let mut st = conn.prepare(&sql)?;
     let rows = st.query_map(params![limit], row_to_event)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Benchmark instrumentation (`playground bench`). Every hook is a no-op until
+/// `metrics::enable()` is called, so the live server pays one relaxed load.
+pub mod metrics {
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    /// Nanoseconds the sim thread spent cloning/serialising/sending DB messages.
+    pub static TICK_DB_NS: AtomicU64 = AtomicU64::new(0);
+    /// (messages in batch, commit latency) for every writer transaction.
+    pub static BATCHES: Mutex<Vec<(u32, Duration)>> = Mutex::new(Vec::new());
+    /// message kind (or `world.<key>`) -> (count, payload bytes)
+    pub static BYTES: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
+
+    thread_local!(static DEPTH: Cell<u32> = const { Cell::new(0) });
+
+    pub fn enable() {
+        ON.store(true, Relaxed);
+    }
+    #[inline]
+    pub fn on() -> bool {
+        ON.load(Relaxed)
+    }
+    pub fn batch(n: usize, d: Duration) {
+        if on() {
+            BATCHES.lock().unwrap().push((n as u32, d));
+        }
+    }
+    pub fn bytes(kind: &str, n: usize) {
+        if on() {
+            let mut m = BYTES.lock().unwrap();
+            let e = m.entry(kind.to_string()).or_default();
+            e.0 += 1;
+            e.1 += n as u64;
+        }
+    }
+
+    /// Times DB work done on the sim thread; nested timers count once.
+    pub fn tick_timer() -> TickTimer {
+        if !on() {
+            return TickTimer(None, false);
+        }
+        let outer = DEPTH.with(|d| {
+            d.set(d.get() + 1);
+            d.get() == 1
+        });
+        TickTimer(if outer { Some(Instant::now()) } else { None }, true)
+    }
+    /// (start time if outermost, counted in DEPTH)
+    pub struct TickTimer(Option<Instant>, bool);
+    impl Drop for TickTimer {
+        fn drop(&mut self) {
+            if self.1 {
+                DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+            }
+            if let Some(t) = self.0 {
+                TICK_DB_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+            }
+        }
+    }
 }

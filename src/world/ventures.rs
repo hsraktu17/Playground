@@ -143,7 +143,7 @@ impl Custom {
         match self.size.as_str() { "large" => 3.0, "medium" => 1.8, _ => 1.0 }
     }
     /// The talent its staff need.
-    fn talent(&self) -> &'static str {
+    pub(super) fn talent(&self) -> &'static str {
         match self.category.as_str() {
             "hospitality" => "cooking",
             "leisure" => "comedy",
@@ -466,6 +466,18 @@ pub struct Venture {
     /// Backers' money not yet spent on the build.
     #[serde(default)]
     pub pot: f64,
+    /// No hiring until this year (after layoffs; see layoffs.rs).
+    #[serde(default)]
+    pub freeze_until: f64,
+    /// When the last round of layoffs was.
+    #[serde(default)]
+    pub last_layoff: f64,
+    /// People it let go, and when (it won't take them straight back).
+    #[serde(default)]
+    pub laid_off: BTreeMap<AgentId, f64>,
+    /// Recent layoffs for the web board: (year, who, reason), newest last.
+    #[serde(default)]
+    pub layoff_log: Vec<(f64, AgentId, String)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1184,7 +1196,7 @@ impl World {
             a.mood = lift(a.mood, 0.3);
         }
         self.feel(owner, "excited");
-        self.civic.ventures.list.push(Venture { id, kind, name, owner, partner, partner_share: share, plots, cost, spent: 0.0, started: self.year, build_days: days, stage: Stage::Building, opened: None, place: None, staff: vec![], builders, income: 0.0, income_30: vec![], residents: vec![], passengers: 0, newcomers: 0, custom, visitors: 0, stalled_days: 0, diary: vec![], hired: BTreeMap::new(), team_skill: 0.0, town_share: 0.0, town_paid: 0.0, town_income: 0.0, last_petition: None, royalty: 0.0, royalty_30: vec![], hire_policy: String::new(), policy_at: 0.0, outside_hires: 0, float: 0.0, share_sales: 0.0, dividends: 0.0, last_listing_thought: None, young_grant: 0.0, perks: vec![], ops: Default::default(), merged_into: None, runways: 0, terminals: 0, esop: BTreeMap::new(), esop_paid: 0.0, esop_bought: 0.0, buyback_shares: 0, buyback_spent: 0.0, last_buyback: 0.0, backers: BTreeMap::new(), pot: 0.0 });
+        self.civic.ventures.list.push(Venture { id, kind, name, owner, partner, partner_share: share, plots, cost, spent: 0.0, started: self.year, build_days: days, stage: Stage::Building, opened: None, place: None, staff: vec![], builders, income: 0.0, income_30: vec![], residents: vec![], passengers: 0, newcomers: 0, custom, visitors: 0, stalled_days: 0, diary: vec![], hired: BTreeMap::new(), team_skill: 0.0, town_share: 0.0, town_paid: 0.0, town_income: 0.0, last_petition: None, royalty: 0.0, royalty_30: vec![], hire_policy: String::new(), policy_at: 0.0, outside_hires: 0, float: 0.0, share_sales: 0.0, dividends: 0.0, last_listing_thought: None, young_grant: 0.0, perks: vec![], ops: Default::default(), merged_into: None, runways: 0, terminals: 0, esop: BTreeMap::new(), esop_paid: 0.0, esop_bought: 0.0, buyback_shares: 0, buyback_spent: 0.0, last_buyback: 0.0, backers: BTreeMap::new(), pot: 0.0, freeze_until: 0.0, last_layoff: 0.0, laid_off: BTreeMap::new(), layoff_log: Vec::new() });
         let i = self.civic.ventures.list.len() - 1;
         if owner == GOD_ID {
             let vm = &mut self.civic.ventures.list[i];
@@ -1486,14 +1498,15 @@ impl World {
         let v = self.civic.ventures.list[i].clone();
         let Some(pid) = v.place else { return true };
         self.civic.ventures.list[i].staff.retain(|s| self.agents.get(s).map(|a| a.alive() && a.workplace == Some(pid)).unwrap_or(false));
-        if self.civic.ventures.list[i].staff.len() >= want {
+        if self.civic.ventures.list[i].staff.len() >= want || self.year < self.civic.ventures.list[i].freeze_until {
             return true;
         }
+        let recent: Vec<AgentId> = v.laid_off.iter().filter(|(_, t)| self.year - **t < super::layoffs::NO_REHIRE_YEARS).map(|(a, _)| *a).collect();
         let taken: Vec<AgentId> = self.civic.ventures.list.iter().flat_map(|v| v.staff.clone()).collect();
         let pick = self
             .agents
             .values()
-            .filter(|a| a.alive() && a.is_adult() && a.age_years < 65.0 && a.business.is_none() && a.project.is_none() && !taken.contains(&a.id) && a.id != v.owner)
+            .filter(|a| a.alive() && a.is_adult() && a.age_years < 65.0 && a.business.is_none() && a.project.is_none() && !taken.contains(&a.id) && !recent.contains(&a.id) && a.id != v.owner)
             .filter(|a| !self.is_official(a.id) && !self.is_venture_owner(a.id) && !self.is_company_staff(a.id) && !self.in_jail(a.id) && !self.is_researcher(a.id) && a.workplace.map(|w| self.operator_of(w).is_none()).unwrap_or(true))
             .map(|a| (a.id, a.talents.get(talent).copied().unwrap_or(0.0) as f64 + if a.workplace.is_none() { 0.3 } else { 0.0 }))
             .max_by(|x, y| x.1.total_cmp(&y.1));
@@ -1545,6 +1558,7 @@ impl World {
 
     fn run_venture(&mut self, i: usize) {
         self.ops_day(i);
+        self.venture_layoff_review(i);
         self.venture_perks_day(i);
         let v = self.civic.ventures.list[i].clone();
         let pop = self.agents.values().filter(|a| a.alive()).count() as f64;
@@ -1796,6 +1810,8 @@ impl World {
                     "team_skill": v.team_skill, "perks": super::perks::perks_of(v).iter().map(|p| json!({"name": p.0, "what": p.1})).collect::<Vec<_>>(), "perks_chosen": !v.perks.is_empty(), "perk_cost_per_staff_day": super::perks::perk_cost(v), "town_share": v.town_share, "town_paid": v.town_paid, "town_income": v.town_income, "last_petition": v.last_petition, "royalty_total": v.royalty, "hire_policy": v.hire_policy, "outside_hires": v.outside_hires, "tech": self.tech_json(v.id), "stock": self.civic.exchange.listings.get(&(super::stock::VENTURE_KEY + v.id)).map(|l| json!({"price": l.price, "market_cap": l.price * l.count() as f64, "public_share": v.float, "unsold": l.ipo_left, "raised": v.share_sales, "dividends_paid": v.dividends})), "royalty_30d": v.royalty_30.iter().filter(|r| self.year - r.0 < 30.0 / 365.0).map(|r| r.1).sum::<f64>(), "bonds": if v.kind == VentureKind::Airport { v.staff.iter().map(|s| json!({"name": self.name(*s), "until": v.hired.get(s).map(|h| h + AIRPORT_BOND_YEARS)})).collect::<Vec<_>>() } else { vec![] }, "staff": v.staff.iter().map(|s| self.name(*s)).collect::<Vec<_>>(), "builders": v.builders.iter().map(|s| self.name(*s)).collect::<Vec<_>>(),
                     "income_total": v.income, "income_30d": v.income_30.iter().sum::<f64>(), "ipo": self.venture_ipo_json(v), "ops": self.venture_ops_json(v), "passengers": v.passengers, "newcomers": v.newcomers,
                     "residents": self.agents.values().filter(|a| a.alive() && v.place == Some(a.home)).count()});
+                j["freeze_until"] = json!(v.freeze_until);
+                j["layoffs"] = json!(v.layoff_log.iter().rev().map(|(t, s, r)| json!({"at": t, "name": self.name(*s), "reason": r})).collect::<Vec<_>>());
                 if let Some(m) = v.merged_into {
                     j["stage"] = json!("merged");
                     j["merged_into"] = json!(vs.list.iter().find(|x| x.id == m).map(|x| x.name.clone()));
@@ -1881,6 +1897,12 @@ impl World {
         }
         if pop >= 150.0 && count_cat("shop") < 1.0 {
             needs.push((VentureKind::Custom, "a market hall", "Eden has outgrown its few shops".to_string(), 0.45));
+        }
+        // A second place to keep money: once Eden has real savings, someone opens a savings bank to rival the town's.
+        let saved: f64 = self.bank.deposits.values().filter(|d| **d > 0.0).sum();
+        let banks = vs.list.iter().filter(|v| v.stage != Stage::Abandoned && super::pbank::is_private_bank(v)).count() as f64;
+        if pop >= 60.0 && saved >= 200_000.0 && banks < 1.0 + (pop / 120.0).floor() {
+            needs.push((VentureKind::Custom, "a small savings bank", format!("Eden's {pop:.0} people keep ${:.0}k at the one town bank and would like a second choice", saved / 1000.0), 0.5 + saved / 2_000_000.0));
         }
         if pop >= 200.0 && count_cat("finance") < 1.0 + pop / 400.0 {
             needs.push((VentureKind::Custom, "an investment bank", format!("Eden has {pop:.0} people and plenty of savings, but no private bank or investment firm to lend to its founders"), 0.45));

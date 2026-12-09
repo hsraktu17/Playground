@@ -99,6 +99,10 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/agents", get(agents))
         .route("/agents/{id}", get(agent_detail))
         .route("/events", get(events))
+        .route("/events/{id}", get(event_detail))
+        .route("/search", get(city_search))
+        .route("/map/events", get(map_events))
+        .route("/map/traffic", get(map_traffic))
         .route("/conversations", get(conversations))
         .route("/places", get(places))
         .route("/businesses", get(businesses))
@@ -126,12 +130,14 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
         .route("/market", get(market))
         .route("/gdp", get(gdp))
         .route("/transit", get(transit))
+        .route("/trade", get(trade))
         .route("/mill", get(mill))
         .route("/rehab", get(rehab))
         .route("/education", get(education))
         .route("/politics", get(politics))
         .route("/budget", get(budget))
         .route("/place/{id}", get(place_detail))
+        .route("/place/{id}/timeline", get(place_timeline))
         .route("/business/{id}", get(business_detail))
         .route("/school", get(school))
         .route("/school/hire", post(hire_teacher))
@@ -178,99 +184,104 @@ pub async fn serve(opts: ServeOpts) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Run one brain job (logging its LLM calls) and return the result to apply.
+pub async fn run_job(brain: &Brain, db_tx: &std::sync::mpsc::Sender<DbMsg>, job: Job) -> JobResult {
+    match job {
+        Job::Convo(job) => {
+            let oa = brain
+                .think(BrainRequest {
+                    agent_id: job.a,
+                    tier: job.tier_a,
+                    capability: job.cap_a,
+                    purpose: "talk_open".into(),
+                    system: job.system_a.clone(),
+                    prompt: job.prompt_a.clone(),
+                })
+                .await;
+            let mut tokens = oa.record.input_tokens + oa.record.output_tokens;
+            let _ = db_tx.send(DbMsg::Llm(Box::new(oa.record)));
+            let mut rb = None;
+            if let Some(ra) = &oa.reply {
+                let prompt = job
+                    .prompt_b_template
+                    .replace("{A_SAID}", &ra.say)
+                    .replace("{A_INTENT}", World::intent_hint(&ra.intent));
+                let ob = brain
+                    .think(BrainRequest {
+                        agent_id: job.b,
+                        tier: job.tier_b,
+                        capability: job.cap_b,
+                        purpose: format!("talk_reply:{}", ra.intent),
+                        system: job.system_b.clone(),
+                        prompt,
+                    })
+                    .await;
+                tokens += ob.record.input_tokens + ob.record.output_tokens;
+                let _ = db_tx.send(DbMsg::Llm(Box::new(ob.record)));
+                rb = ob.reply;
+            }
+            JobResult::Convo { job, a: oa.reply, b: rb, tokens }
+        }
+        Job::Research(job) => {
+            let purpose = match job.stage {
+                Stage::Choose => "research_choose".to_string(),
+                Stage::Note(n) => format!("research_note:{n}"),
+                Stage::Result(ok) => format!("research_result:{}", if ok { "success" } else { "failure" }),
+            };
+            let o = brain
+                .think(BrainRequest {
+                    agent_id: job.agent,
+                    tier: job.tier,
+                    capability: job.cap,
+                    purpose,
+                    system: job.system.clone(),
+                    prompt: job.prompt.clone(),
+                })
+                .await;
+            let tokens = o.record.input_tokens + o.record.output_tokens;
+            let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+            JobResult::Research { job, reply: o.reply, tokens }
+        }
+        Job::Dream(job) => {
+            let o = brain
+                .think(BrainRequest {
+                    agent_id: job.agent,
+                    tier: job.tier,
+                    capability: job.cap,
+                    purpose: "dream_venture".into(),
+                    system: job.system.clone(),
+                    prompt: job.prompt.clone(),
+                })
+                .await;
+            let tokens = o.record.input_tokens + o.record.output_tokens;
+            let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+            JobResult::Dream { job, reply: o.reply, tokens }
+        }
+        Job::Whisper(job) => {
+            let o = brain
+                .think(BrainRequest {
+                    agent_id: job.agent,
+                    tier: job.tier,
+                    capability: job.cap,
+                    purpose: "god_whisper".into(),
+                    system: job.system.clone(),
+                    prompt: job.prompt.clone(),
+                })
+                .await;
+            let tokens = o.record.input_tokens + o.record.output_tokens;
+            let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
+            JobResult::Whisper { job, reply: o.reply, tokens }
+        }
+    }
+}
+
 impl App {
     fn dispatch(&self, job: Job) {
         let brain = self.brain.clone();
         let db_tx = self.db_tx.clone();
         let results = self.results.clone();
         let h = tokio::spawn(async move {
-            match job {
-                Job::Convo(job) => {
-                    let oa = brain
-                        .think(BrainRequest {
-                            agent_id: job.a,
-                            tier: job.tier_a,
-                            capability: job.cap_a,
-                            purpose: "talk_open".into(),
-                            system: job.system_a.clone(),
-                            prompt: job.prompt_a.clone(),
-                        })
-                        .await;
-                    let mut tokens = oa.record.input_tokens + oa.record.output_tokens;
-                    let _ = db_tx.send(DbMsg::Llm(Box::new(oa.record)));
-                    let mut rb = None;
-                    if let Some(ra) = &oa.reply {
-                        let prompt = job
-                            .prompt_b_template
-                            .replace("{A_SAID}", &ra.say)
-                            .replace("{A_INTENT}", World::intent_hint(&ra.intent));
-                        let ob = brain
-                            .think(BrainRequest {
-                                agent_id: job.b,
-                                tier: job.tier_b,
-                                capability: job.cap_b,
-                                purpose: format!("talk_reply:{}", ra.intent),
-                                system: job.system_b.clone(),
-                                prompt,
-                            })
-                            .await;
-                        tokens += ob.record.input_tokens + ob.record.output_tokens;
-                        let _ = db_tx.send(DbMsg::Llm(Box::new(ob.record)));
-                        rb = ob.reply;
-                    }
-                    let _ = results.send(JobResult::Convo { job, a: oa.reply, b: rb, tokens });
-                }
-                Job::Research(job) => {
-                    let purpose = match job.stage {
-                        Stage::Choose => "research_choose".to_string(),
-                        Stage::Note(n) => format!("research_note:{n}"),
-                        Stage::Result(ok) => format!("research_result:{}", if ok { "success" } else { "failure" }),
-                    };
-                    let o = brain
-                        .think(BrainRequest {
-                            agent_id: job.agent,
-                            tier: job.tier,
-                            capability: job.cap,
-                            purpose,
-                            system: job.system.clone(),
-                            prompt: job.prompt.clone(),
-                        })
-                        .await;
-                    let tokens = o.record.input_tokens + o.record.output_tokens;
-                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
-                    let _ = results.send(JobResult::Research { job, reply: o.reply, tokens });
-                }
-                Job::Dream(job) => {
-                    let o = brain
-                        .think(BrainRequest {
-                            agent_id: job.agent,
-                            tier: job.tier,
-                            capability: job.cap,
-                            purpose: "dream_venture".into(),
-                            system: job.system.clone(),
-                            prompt: job.prompt.clone(),
-                        })
-                        .await;
-                    let tokens = o.record.input_tokens + o.record.output_tokens;
-                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
-                    let _ = results.send(JobResult::Dream { job, reply: o.reply, tokens });
-                }
-                Job::Whisper(job) => {
-                    let o = brain
-                        .think(BrainRequest {
-                            agent_id: job.agent,
-                            tier: job.tier,
-                            capability: job.cap,
-                            purpose: "god_whisper".into(),
-                            system: job.system.clone(),
-                            prompt: job.prompt.clone(),
-                        })
-                        .await;
-                    let tokens = o.record.input_tokens + o.record.output_tokens;
-                    let _ = db_tx.send(DbMsg::Llm(Box::new(o.record)));
-                    let _ = results.send(JobResult::Whisper { job, reply: o.reply, tokens });
-                }
-            }
+            let _ = results.send(run_job(&brain, &db_tx, job).await);
         });
         let mut v = self.inflight.lock().unwrap();
         v.retain(|h| !h.is_finished());
@@ -351,7 +362,7 @@ async fn agents(State(app): State<App>, Query(q): Query<AgentsQ>) -> R {
             json!({
                 "id": a.id, "name": a.name, "gender": a.gender, "tier": a.tier, "capability": a.capability,
                 "age": a.age_years, "lifespan": a.lifespan_years, "status": a.status, "mood": a.mood, "health": a.health,
-                "money": a.money, "activity": a.activity, "place": w.places.get(a.location as usize).map(|p| p.name.clone()),
+                "money": a.money, "activity": a.activity, "home": a.home, "workplace": a.workplace, "place": w.places.get(a.location as usize).map(|p| p.name.clone()),
                 "partner": a.partner.and_then(|p| w.agents.get(&p)).map(|p| p.name.clone()),
                 "spouse": a.spouse.and_then(|p| w.agents.get(&p)).map(|p| p.name.clone()),
                 "children": a.children.len(), "business": a.business.and_then(|b| w.businesses.get(&b)).map(|b| b.name.clone()),
@@ -390,7 +401,7 @@ async fn agent_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
             "jealousy": a.jealousy.iter().map(|(k, (v, why))| json!({"of": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
             "grudges": a.grudges.iter().map(|(k, (v, why))| json!({"against": w.agents.get(k).map(|x| x.name.clone()), "strength": v, "why": why})).collect::<Vec<_>>(),
             "owns": w.owned_by(id).iter().map(|p| w.places.get(*p as usize).map(|x| x.name.clone())).collect::<Vec<_>>(),
-            "savings": w.savings_of(id), "debt": w.debt_of(id), "locked": w.child_trust_of(id),
+            "savings": w.savings_of(id), "accounts": w.accounts_of(id).iter().map(|(b, x)| json!({"bank": b, "balance": x})).collect::<Vec<_>>(), "debt": w.debt_of(id), "locked": w.child_trust_of(id),
             "loans": w.bank.loans.iter().filter(|l| l.borrower == id).collect::<Vec<_>>(),
             "alimony": w.alimony_of(id), "business_income": w.business_income(id), "deals": w.deals_of(id), "custody": w.custody_of(id), "court": w.court_of(id), "politics": w.politics_of(id), "education": w.education_of(id), "stocks": w.stocks_of(id), "commute": w.commute_json(id),
             "family": w.tree_lines(id)})
@@ -437,6 +448,119 @@ async fn events(State(app): State<App>, Query(q): Query<EventsQ>) -> R {
         v = v.split_off(v.len() - q.limit);
     }
     Json(json!({"ok": true, "events": v}))
+}
+
+async fn event_detail(State(app): State<App>, Path(id): Path<u64>) -> R {
+    if let Some(event) = app.world.lock().unwrap().feed.iter().find(|event| event.id == id) {
+        return Json(json!({"ok": true, "event": event}));
+    }
+    let path = app.db_path.clone();
+    match tokio::task::spawn_blocking(move || db::open(&path).and_then(|conn| db::event_by_id(&conn, id))).await {
+        Ok(Ok(event)) => Json(json!({"ok": true, "event": event})),
+        Ok(Err(error)) if error.downcast_ref::<rusqlite::Error>().is_some_and(|cause| matches!(cause, rusqlite::Error::QueryReturnedNoRows)) => err("no such event"),
+        Ok(Err(error)) => err(error.to_string()),
+        Err(error) => err(error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: String,
+}
+
+async fn city_search(State(app): State<App>, Query(q): Query<SearchQ>) -> R {
+    let needle: String = q.q.trim().to_lowercase().chars().take(120).collect();
+    if needle.chars().count() < 2 {
+        return Json(json!({"ok": true, "people": [], "places": [], "events": []}));
+    }
+    let (people, places, person_ids, place_ids) = {
+        let w = app.world.lock().unwrap();
+        let mut places: Vec<_> = w.places.iter().filter_map(|place| {
+            let role = w.place_role(place.id);
+            let name = place.name.to_lowercase();
+            (name.contains(&needle) || role.replace('_', " ").contains(&needle))
+                .then_some((name != needle, name, place, role))
+        }).collect();
+        places.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        let place_ids: Vec<_> = places.iter().map(|entry| entry.2.id).collect();
+        let mut people: Vec<_> = w.agents.values().filter_map(|agent| {
+            let name = agent.name.to_lowercase();
+            let title = w.job_title(agent.id);
+            let matches_name = name.contains(&needle);
+            let works_here = agent.workplace.is_some_and(|id| place_ids.contains(&id));
+            (matches_name || works_here || title.as_ref().is_some_and(|title| title.to_lowercase().contains(&needle)))
+                .then_some((name != needle, !matches_name, name, agent, title))
+        }).collect();
+        people.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+        let person_ids: Vec<_> = people.iter().filter(|entry| !entry.1).map(|entry| entry.3.id).collect();
+        let people: Vec<_> = people.into_iter().take(12).map(|(_, _, _, agent, title)| {
+            json!({"id": agent.id, "name": agent.name, "title": title, "status": agent.status,
+                   "workplace": agent.workplace.and_then(|id| w.places.get(id as usize)).map(|place| &place.name)})
+        }).collect();
+        let places: Vec<_> = places.into_iter().take(12).map(|(_, _, place, role)| {
+            json!({"id": place.id, "name": place.name, "role": role})
+        }).collect();
+        (people, places, person_ids, place_ids)
+    };
+    let path = app.db_path.clone();
+    match tokio::task::spawn_blocking(move || db::open(&path).and_then(|conn| db::search_events(&conn, &needle, &person_ids, &place_ids))).await {
+        Ok(Ok(events)) => Json(json!({"ok": true, "people": people, "places": places, "events": events})),
+        Ok(Err(error)) => err(error.to_string()),
+        Err(error) => err(error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MapEventsQ {
+    #[serde(default)]
+    day: u32,
+    quarter: Option<usize>,
+}
+
+async fn map_events(State(app): State<App>, Query(q): Query<MapEventsQ>) -> R {
+    let (year, places) = {
+        let w = app.world.lock().unwrap();
+        let places: Option<Vec<u32>> = q.quarter.map(|quarter| {
+            w.quarter_map().into_iter().filter_map(|(place, id)| (id == quarter).then_some(place)).collect()
+        });
+        (w.year, places)
+    };
+    let end = year - f64::from(q.day.min(30)) / 365.0;
+    let start = end - if places.is_some() { 7.0 } else { 3.0 } / 365.0;
+    let path = app.db_path.clone();
+    match tokio::task::spawn_blocking(move || db::open(&path).and_then(|conn| db::map_events(&conn, start, end, places.as_deref()))).await {
+        Ok(Ok(events)) => Json(json!({"ok": true, "events": events, "start": start, "end": end})),
+        Ok(Err(error)) => err(error.to_string()),
+        Err(error) => err(error.to_string()),
+    }
+}
+
+async fn map_traffic(State(app): State<App>) -> R {
+    let since = app.world.lock().unwrap().year - 1.0 / 365.0;
+    let path = app.db_path.clone();
+    match tokio::task::spawn_blocking(move || db::open(&path).and_then(|conn| db::recent_arrival_counts(&conn, since))).await {
+        Ok(Ok(counts)) => Json(json!({"ok": true, "arrivals": counts})),
+        Ok(Err(error)) => err(error.to_string()),
+        Err(error) => err(error.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TimelineQ {
+    #[serde(default)]
+    activity: bool,
+}
+
+async fn place_timeline(State(app): State<App>, Path(id): Path<u32>, Query(q): Query<TimelineQ>) -> R {
+    if !app.world.lock().unwrap().places.get(id as usize).is_some_and(|place| place.id == id) {
+        return err("no such place");
+    }
+    let path = app.db_path.clone();
+    match tokio::task::spawn_blocking(move || db::open(&path).and_then(|conn| db::place_timeline(&conn, id, q.activity))).await {
+        Ok(Ok(events)) => Json(json!({"ok": true, "events": events})),
+        Ok(Err(error)) => err(error.to_string()),
+        Err(error) => err(error.to_string()),
+    }
 }
 
 /// Every conversation ever logged, straight from the database (the in-memory
@@ -927,6 +1051,16 @@ async fn transit(State(app): State<App>) -> R {
     v["rail"] = r["rail"].clone();
     v["signals"] = r["signals"].clone();
     v["mountains"] = w.mountains_json();
+    v["port"] = w.port_json();
+    v["farms"] = w.farms_json();
+    v["ok"] = json!(true);
+    Json(v)
+}
+
+async fn trade(State(app): State<App>) -> R {
+    let w = app.world.lock().unwrap();
+    let mut v = w.trade_json();
+    v["farms"] = w.farms_json();
     v["ok"] = json!(true);
     Json(v)
 }

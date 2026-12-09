@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useApi } from '../api.js';
 import { Bars, Card, EventList, Face, H, KV, Line, Meter, Pretty, TIER, Who, money, n, pct, usd, useWorld, yr } from '../ui/bits.jsx';
+import { Relationships, ShareLink } from '../ui/ReturnVisit.jsx';
+import { SaveToCollection } from '../ui/Collections.jsx';
+import { WatchButton } from '../ui/Discovery.jsx';
 import { Loading } from './Boards.jsx';
 
 const ACT = { sleeping: '😴', resting: '🛋', working: '💼', eating: '🍽', shopping: '🛒', socializing: '💬', researching: '🔬', walking: '🚶', praying: '🙏', studying: '📚', drinking: '🍺', exercising: '⚽' };
@@ -61,10 +64,10 @@ export function Person({ id }) {
   const w = useWorld();
   const d = useApi('/agents/' + id, 5000);
   const [msg, setMsg] = useState(''), [sure, setSure] = useState(false);
+  if (d?.ok === false) return <p role="status">This person is unavailable.</p>;
   if (!d || !d.agent) return <Loading />;
   const a = d.agent, dead = a.status === 'dead';
   const mate = a.spouse ?? a.partner, mateName = mate != null ? w.byId.get(mate)?.name : null;
-  const rel = [...(d.relationships || [])].sort((x, y) => Math.abs(y.affinity) + y.romance - Math.abs(x.affinity) - x.romance).slice(0, 14);
   const talents = Array.isArray(d.talents) ? d.talents : ranked(a.talents);
   const whisper = () => { if (msg.trim()) { w.act('/whisper', { agent_id: a.id, message: msg.trim() }, '🗣 Your voice echoes in their mind…'); setMsg(''); } };
   return (
@@ -75,6 +78,7 @@ export function Person({ id }) {
           <h1>{a.name} <small>{a.gender === 'female' ? '♀' : '♂'} {n(a.age_years).toFixed(1)} · generation {a.generation} · <span style={{ color: TIER[a.tier] }}>{a.tier}</span> mind ({a.capability})</small></h1>
           <div>{d.title || (a.age_years < 18 ? 'child' : 'no job')} {d.job && <span className="dim">at {d.job}</span>}{d.daily_pay > 0 && <span className="dim"> · {usd(d.daily_pay)}/day</span>}</div>
           <div className="dim">{dead ? `✝ ${a.cause_of_death || 'gone'}` : <>{a.status === 'asleep' ? '😴 asleep' : a.activity} at <a className="who-link" onClick={() => a.location != null && w.openPlace(a.location)}>{d.place}</a> · feeling {a.emotion}{d.commute && ` · ${d.commute}`}</>}{!dead && <> · <a className="who-link" onClick={() => w.findPerson(a.id)}>👁 follow in the city</a></>}</div>
+          <div className="discovery-actions"><WatchButton id={a.id} name={a.name} events={d.events} /><ShareLink view="person" id={a.id} /><SaveToCollection kind="person" id={a.id} title={a.name} /></div>
           {mateName && <div>{a.spouse != null ? '⚭ married to ' : '♥ with '}<Who name={mateName} id={mate} />{d.pregnancy_weeks != null && ` · 🤰 ${n(d.pregnancy_weeks).toFixed(0)} weeks`}</div>}
         </div>
         {!dead && (
@@ -118,7 +122,8 @@ export function Person({ id }) {
         <div className="col">
           <Card title="Money">
             <KV k="cash">{usd(a.money)}</KV>
-            <KV k="savings">{usd(d.savings)}</KV>
+            <KV k="savings">{usd(d.savings)}{(d.accounts || []).length > 1 ? <span className="dim"> in {d.accounts.length} banks</span> : null}</KV>
+            {(d.accounts || []).map(x => <KV key={x.bank} k={<span className="dim">&nbsp;&nbsp;🏦 {x.bank}</span>}>{usd(x.balance)}</KV>)}
             {d.locked > 0 && <KV k="locked until 18">{usd(d.locked)}</KV>}
             <KV k="debt">{d.debt > 0 ? <span className="red">{usd(d.debt)}</span> : '$0'}</KV>
             {d.business_income > 0 && <KV k="business income">{usd(d.business_income)}</KV>}
@@ -146,13 +151,7 @@ export function Person({ id }) {
         </div>
         <div className="col">
           <Card title={`People in their life · ${(d.relationships || []).length}`}>
-            {rel.length === 0 && <Line dim>They know nobody yet.</Line>}
-            {rel.map(r => (
-              <div className="rel" key={r.with}>
-                <Who name={r.name} id={r.with} /> <span className="dim">{r.bond} · {r.interactions} talks</span>
-                <div className="p-bars"><span className="dim">likes</span> <Meter v={(r.affinity + 1) / 2} w={50} /> <span className="dim">love</span> <Meter v={r.romance} w={50} color="#f09ad8" /> <span className="dim">trust</span> <Meter v={r.trust} w={50} color="#8ab4ff" /></div>
-              </div>
-            ))}
+            <Relationships person={a} records={d.relationships} events={d.events} />
             {(d.jealousy || []).filter(j => j.strength > 0.25).length > 0 && <H>Envies</H>}
             {(d.jealousy || []).filter(j => j.strength > 0.25).sort((x, y) => y.strength - x.strength).slice(0, 6).map(j => <Line key={j.of} c="#c8aae6"><Who name={j.of} /> <Meter v={j.strength} w={50} color="#c8aae6" /> <span className="dim">{j.why}</span></Line>)}
             {(d.grudges || []).length > 0 && <><H>Grudges</H><Pretty value={d.grudges} /></>}

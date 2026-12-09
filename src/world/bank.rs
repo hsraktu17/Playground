@@ -80,7 +80,7 @@ pub struct TownLoan {
 }
 
 /// Town Hall borrows when the treasury falls below this.
-const TOWN_BORROW_BELOW: f64 = 8000.0;
+pub(super) const TOWN_BORROW_BELOW: f64 = 8000.0;
 /// The most Town Hall may owe the bank.
 const TOWN_DEBT_CAP: f64 = 40000.0;
 /// Town Hall borrows cheaper than a person: the rate the bank charges it.
@@ -141,7 +141,7 @@ impl World {
         }
         self.bank.last_ask.insert(id, self.year);
         let Some(a) = self.agents.get(&id) else { return false };
-        if !a.is_adult() || a.status != Status::Alive {
+        if !a.is_adult() || a.status != Status::Alive || a.jailed_until > self.year {
             return false;
         }
         let wage = self.daily_wage(id);
@@ -364,6 +364,7 @@ impl World {
     }
 
     pub fn persist_bank(&self) {
+        let _t = crate::db::metrics::tick_timer();
         let _ = self.db.send(DbMsg::World("bank".into(), serde_json::to_string(&self.bank).unwrap_or_default()));
     }
 

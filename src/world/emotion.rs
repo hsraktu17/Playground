@@ -345,7 +345,7 @@ impl World {
 
     pub(super) fn start_affair(&mut self, a: AgentId, b: AgentId, place: u32) {
         let Some(p) = self.partner_of(a) else { return };
-        if p == b || self.agents[&a].affair.is_some() {
+        if p == b || self.agents[&a].affair.is_some() || self.in_jail(a) || self.in_jail(b) {
             return;
         }
         let (na, nb, np) = (self.name(a), self.name(b), self.name(p));
@@ -376,6 +376,9 @@ impl World {
             return;
         };
         let lover_alive = self.agents.get(&lover).map(|l| l.alive()).unwrap_or(false);
+        if self.in_jail(id) || self.in_jail(lover) || self.in_jail(p) {
+            return; // nothing to discover while one of them is behind bars
+        }
         if !lover_alive || p == lover {
             if let Some(x) = self.agents.get_mut(&id) {
                 x.affair = None;

@@ -61,7 +61,7 @@ pub fn district_of(role: &str) -> usize {
         "police" | "jail" | "rehab" | "hospital" | "office" | "venture" | "fire" => 5,
         "depot" | "mill" => 9,
         "power" | "water" | "sewer" | "waste" => PUBLIC_WORKS, // the power station stands out by the canal
-        "airport" | "railway" => 6, // out on the edge of town, with room for runways
+        "airport" | "railway" | "port" => 6, // out on the edge of town, with room for runways
         "factory" | "transit" | "carworks" => 8,
         _ => 7,
     }

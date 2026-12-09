@@ -164,6 +164,13 @@ impl World {
                 self.civic.rehab.remove(&id);
                 continue;
             }
+            if self.in_jail(id) {
+                // The programme waits until they're out.
+                if let Some(s) = self.civic.rehab.get_mut(&id) {
+                    s.until += 1.0 / 365.0;
+                }
+                continue;
+            }
             self.book("rehab centre", -DAILY_COST);
             let n = self.name(id);
             let consc = self.agents[&id].traits.conscientiousness as f64;

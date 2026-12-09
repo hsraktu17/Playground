@@ -48,6 +48,9 @@ pub struct Growth {
     /// Leases a second factory floor at the Old Mill.
     #[serde(default)]
     pub annex: bool,
+    /// No hiring until this year (after layoffs; see layoffs.rs).
+    #[serde(default)]
+    pub freeze_until: f64,
 }
 
 impl World {
@@ -156,8 +159,14 @@ impl World {
                 best.sort_by(|a, b| b.1.cmp(&a.1));
                 for (pid, _) in best.into_iter().take(2) {
                     let Some(p) = self.products.get(&pid).cloned() else { continue };
-                    let units = (g.export as f64 * rf(0.5, 1.5) as f64).round();
-                    let income = units * (p.price * 0.7 - p.unit_cost);
+                    let units = (g.export as f64 * rf(0.5, 1.5) as f64 * self.port_export_boost()).round();
+                    let mut income = units * (p.price * 0.7 - p.unit_cost);
+                    let firm = self.businesses.get(&bid).map(|b| b.name.clone()).unwrap_or_default();
+                    let cut = self.port_export(&p.name, &firm, units as u32, "units", units * p.price * 0.7);
+                    if cut > 0.0 {
+                        self.biz_book(bid, "export customs", -cut);
+                        income -= cut;
+                    }
                     if let Some(b) = self.businesses.get_mut(&bid) {
                         b.funds += income;
                     }
@@ -202,6 +211,7 @@ impl World {
                 if !cut.is_empty() && chance(0.3) {
                     self.log("price_change", owner, None, Some(place), format!("{bname} cut prices 5% on {} to win back buyers.", cut.join(", ")), json!({"business_id": bid, "down": cut}));
                 }
+                self.company_layoff_review(bid, &mut g, STAFF_PAY);
                 // A year with almost no business: close.
                 if g.monthly.len() >= 12 && g.monthly.iter().sum::<f64>() < 150.0 && self.year - self.businesses[&bid].founded_year > 1.0 {
                     self.civic.growth.insert(bid, g);
@@ -215,7 +225,7 @@ impl World {
                 // With an Old Mill annex: more room, more staff, and workers from
                 // outside town when nobody local is free.
                 let (max_staff, max_cap) = if g.annex { (MAX_STAFF + 4, MAX_LEVEL + 3) } else { (MAX_STAFF, MAX_LEVEL) };
-                let wants_staff = month > 600.0 * (g.staff.len() + 1) as f64 && g.staff.len() < max_staff && spare > 500.0;
+                let wants_staff = month > 600.0 * (g.staff.len() + 1) as f64 && g.staff.len() < max_staff && spare > 500.0 && self.year >= g.freeze_until;
                 let recruit = if wants_staff { self.recruit_for(place, &g.staff) } else { None };
                 let maxed = g.brand >= MAX_LEVEL && g.capacity >= MAX_LEVEL && g.export >= MAX_EXPORT;
                 let pick: Option<(&str, f64)> = if recruit.is_some() {
